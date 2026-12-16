@@ -222,6 +222,8 @@ jobs:
                 return;
               }
               const text = (payload.choices && payload.choices[0] && payload.choices[0].message && payload.choices[0].message.content) || '';
+              const choice = (payload.choices && payload.choices[0]) || {};
+              core.info(`Model answered: finish_reason=${choice.finish_reason}, content length=${text.length}, completion tokens=${payload.usage && payload.usage.completion_tokens}`);
               try {
                 result = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
               } catch (e) {
