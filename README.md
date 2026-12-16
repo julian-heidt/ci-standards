@@ -59,6 +59,7 @@ The questions each ask whether there is a problem: obvious bug, breaks a review 
 - If the key is missing or OpenRouter fails, the job fails and the comment says why. It does not quietly pass.
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 - The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
+- A separate `assign` job in the same workflow adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The job needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The job skips PRs Julian wrote and PRs he is already assigned to.
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
@@ -113,6 +114,10 @@ python scripts/setup-repo.py --repo julian-heidt/NAME
 Every step sets state, so re-running is safe. Run it again after changing the required checks or rotating the key. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
 
 Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub answers 403 and the script exits with code 3 and a message saying so.
+
+## Agents
+
+Agents should open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The `assign` job covers PRs opened without it.
 
 ## Pre-push hook
 
