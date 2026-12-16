@@ -19,6 +19,4 @@ jobs:
     needs: baseline
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     uses: ./.github/workflows/ai-review.yml
-    with:
-      dry-run: true
     secrets: inherit
