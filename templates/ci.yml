@@ -1,0 +1,32 @@
+# Copy to .github/workflows/ci.yml in the repo.
+# Repo-specific tests go in extra jobs below. Add each one to the needs list of
+# ai-review so the review sees its result, and require it with
+# `setup-repo.py --require-check`.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+  statuses: read
+
+jobs:
+  baseline:
+    uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@main
+
+  # tests:
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #     - run: ./run-tests.sh
+
+  ai-review:
+    needs: [baseline]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@main
+    secrets: inherit

@@ -1,0 +1,263 @@
+name: baseline
+
+# Reusable workflow. Runs the same checks on every repo, and each language
+# check runs only when the repo has files of that type.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baseline-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  HADOLINT_VERSION: "2.16.1"
+  HADOLINT_SHA256: "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244"
+  SHFMT_VERSION: "3.15.0"
+  SHFMT_SHA256: "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41"
+  PSSCRIPTANALYZER_VERSION: "1.25.0"
+  PRETTIER_VERSION: "3.10.3"
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      powershell: ${{ steps.detect.outputs.powershell }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect file types
+        id: detect
+        run: |
+          # The runner shell runs with -e and pipefail. grep exits 1 on no match, which is fine here.
+          set +e +o pipefail
+          set -u
+          out="$RUNNER_TEMP/lists"
+          mkdir -p "$out"
+          git -c core.quotepath=off ls-files > "$out/all.txt"
+
+          grep -E '\.pyi?$' "$out/all.txt" > "$out/python.txt"
+          grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$' "$out/all.txt" > "$out/js.txt"
+          grep -E '(^|/)(Dockerfile(\.[^/]+)?|[^/]+\.[Dd]ockerfile)$' "$out/all.txt" > "$out/docker.txt"
+          grep -E '\.ya?ml$' "$out/all.txt" > "$out/yaml.txt"
+          grep -E '\.(ps1|psm1)$' "$out/all.txt" > "$out/powershell.txt"
+
+          # Shell: by extension, or by shebang for files without one.
+          : > "$out/shell.txt"
+          while IFS= read -r f; do
+            case "$f" in
+              *.sh | *.bash) echo "$f" >> "$out/shell.txt" ;;
+              *.*) ;;
+              *)
+                if [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
+                  echo "$f" >> "$out/shell.txt"
+                fi
+                ;;
+            esac
+          done < "$out/all.txt"
+
+          # Compose and stack files are YAML files with a top-level services key.
+          : > "$out/compose.txt"
+          while IFS= read -r f; do
+            if [ -f "$f" ] && grep -qE '^services:' "$f"; then
+              echo "$f" >> "$out/compose.txt"
+            fi
+          done < "$out/yaml.txt"
+
+          eslint=false
+          if ls eslint.config.* .eslintrc .eslintrc.* > /dev/null 2>&1 ||
+            { [ -f package.json ] && grep -q '"eslintConfig"' package.json; }; then
+            eslint=true
+          fi
+          prettier=false
+          if ls .prettierrc .prettierrc.* prettier.config.* > /dev/null 2>&1 ||
+            { [ -f package.json ] && grep -q '"prettier"[[:space:]]*:' package.json; }; then
+            prettier=true
+          fi
+
+          {
+            for t in python shell js docker yaml compose powershell; do
+              if [ -s "$out/$t.txt" ]; then echo "$t=true"; else echo "$t=false"; fi
+            done
+            echo "eslint=$eslint"
+            echo "prettier=$prettier"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install Python tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet \
+            ruff==0.17.7 yamllint==1.38.0 pre-commit-hooks==6.0.0
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Whitespace, end of file, large files, conflict markers
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          lists="$RUNNER_TEMP/lists"
+          git -c core.quotepath=off grep -I -z --name-only -e '' > "$lists/text0" || true
+          git ls-files -z > "$lists/all0"
+          xargs -0 -a "$lists/text0" trailing-whitespace-fixer --markdown-linebreak-ext=md || rc=1
+          xargs -0 -a "$lists/text0" end-of-file-fixer || rc=1
+          xargs -0 -a "$lists/text0" check-merge-conflict --assume-in-merge || rc=1
+          xargs -0 -a "$lists/all0" check-added-large-files --maxkb=1024 --enforce-all || rc=1
+          if ! git diff --quiet; then
+            echo "These files need fixing (the diff below is what the fixers changed):"
+            git --no-pager diff
+          fi
+          exit "$rc"
+
+      - name: gitleaks (full history)
+        if: ${{ !cancelled() }}
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
+          gitleaks git --redact --no-banner --verbose .
+
+      - name: ruff
+        if: ${{ !cancelled() && steps.detect.outputs.python == 'true' }}
+        run: |
+          rc=0
+          ruff check . || rc=1
+          ruff format --check --diff . || rc=1
+          exit "$rc"
+
+      - name: shellcheck and shfmt
+        if: ${{ !cancelled() && steps.detect.outputs.shell == 'true' }}
+        run: |
+          rc=0
+          lists="$RUNNER_TEMP/lists"
+          if ! command -v shellcheck > /dev/null; then
+            sudo apt-get install -y --no-install-recommends shellcheck > /dev/null
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/bin/shfmt" \
+            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
+          echo "$SHFMT_SHA256  $RUNNER_TEMP/bin/shfmt" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/shfmt"
+          xargs -d '\n' -a "$lists/shell.txt" shellcheck || rc=1
+          # shfmt reads .editorconfig. Without one, use two-space indents.
+          if [ -f .editorconfig ]; then
+            xargs -d '\n' -a "$lists/shell.txt" shfmt -d || rc=1
+          else
+            xargs -d '\n' -a "$lists/shell.txt" shfmt -i 2 -ci -d || rc=1
+          fi
+          exit "$rc"
+
+      - name: eslint and prettier
+        if: ${{ !cancelled() && steps.detect.outputs.js == 'true' }}
+        env:
+          HAS_ESLINT: ${{ steps.detect.outputs.eslint }}
+          HAS_PRETTIER: ${{ steps.detect.outputs.prettier }}
+        run: |
+          rc=0
+          lists="$RUNNER_TEMP/lists"
+          if [ -f package.json ] && { [ "$HAS_ESLINT" = true ] || [ "$HAS_PRETTIER" = true ]; }; then
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts --no-audit --no-fund || rc=1
+            else
+              npm install --ignore-scripts --no-audit --no-fund || rc=1
+            fi
+          fi
+          if [ "$HAS_ESLINT" = true ]; then
+            npx --no-install eslint . || rc=1
+          fi
+          if [ "$HAS_PRETTIER" = true ]; then
+            npx --yes prettier@"$PRETTIER_VERSION" --check . || rc=1
+          else
+            xargs -d '\n' -a "$lists/js.txt" npx --yes prettier@"$PRETTIER_VERSION" --check || rc=1
+          fi
+          exit "$rc"
+
+      - name: hadolint
+        if: ${{ !cancelled() && steps.detect.outputs.docker == 'true' }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bin/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "$HADOLINT_SHA256  $RUNNER_TEMP/bin/hadolint" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/hadolint"
+          xargs -d '\n' -a "$RUNNER_TEMP/lists/docker.txt" hadolint --failure-threshold warning
+
+      - name: yamllint
+        if: ${{ !cancelled() && steps.detect.outputs.yaml == 'true' }}
+        run: |
+          # A repo-level .yamllint, .yamllint.yml or .yamllint.yaml replaces this default.
+          cat > "$RUNNER_TEMP/yamllint.yml" << 'EOF'
+          extends: relaxed
+          rules:
+            document-start: disable
+            line-length: disable
+            truthy:
+              check-keys: false
+          EOF
+          if ls .yamllint .yamllint.yml .yamllint.yaml > /dev/null 2>&1; then
+            xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github
+          else
+            xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml"
+          fi
+
+      - name: docker compose config
+        if: ${{ !cancelled() && steps.detect.outputs.compose == 'true' }}
+        run: |
+          rc=0
+          while IFS= read -r f; do
+            echo "::group::$f"
+            docker compose -f "$f" config --quiet --no-env-resolution || rc=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/lists/compose.txt"
+          exit "$rc"
+
+  powershell:
+    name: powershell
+    needs: checks
+    if: ${{ needs.checks.outputs.powershell == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Force -Scope CurrentUser
+          # A repo-level PSScriptAnalyzerSettings.psd1 replaces this default.
+          if (Test-Path PSScriptAnalyzerSettings.psd1) {
+            $settings = (Resolve-Path PSScriptAnalyzerSettings.psd1).Path
+          } else {
+            $settings = @{ Severity = @('Error', 'Warning'); ExcludeRules = @('PSAvoidUsingWriteHost') }
+          }
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings $settings
+          if ($results) {
+            $results | Format-Table -AutoSize -Wrap RuleName, Severity, ScriptName, Line, Message | Out-String -Width 200
+            exit 1
+          }
+
+  gate:
+    name: gate
+    needs: [checks, powershell]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every check to pass or be skipped
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          POWERSHELL: ${{ needs.powershell.result }}
+        run: |
+          echo "checks=$CHECKS powershell=$POWERSHELL"
+          [ "$CHECKS" = success ] && { [ "$POWERSHELL" = success ] || [ "$POWERSHELL" = skipped ]; }
