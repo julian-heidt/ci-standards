@@ -101,7 +101,7 @@ jobs:
               obvious_bug: {
                 type: 'noul',
                 instructions: 'Does the diff contain an obvious bug, such as wrong logic, an unhandled error, an off-by-one, a race condition or a resource leak?',
-                criteria: { true: 'A line the diff adds or changes is wrong or will fail at runtime.', false: 'No added or changed line is clearly wrong.' },
+                criteria: { true: 'A line the diff adds or changes is wrong or will fail at runtime.', false: 'No added or changed line is clearly wrong. A package, tool or action version that you do not recognise is not an error, because it may be newer than your knowledge.' },
               },
               breaks_rule: {
                 type: 'noul',
