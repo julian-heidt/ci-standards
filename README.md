@@ -36,6 +36,16 @@ Settings that differ from each tool's defaults:
 - PSScriptAnalyzer fails on errors and warnings except `PSAvoidUsingWriteHost`. A `PSScriptAnalyzerSettings.psd1` in the repo replaces that.
 - gitleaks uses `.gitleaks.toml` when the repo has one.
 
+Excluding files: a repo can keep stored data out of every check except gitleaks with a `.ci-exclude` file at its root. One git glob pathspec per line, `#` starts a comment, and `**` matches any number of directories:
+
+```text
+# Frozen run output, not code.
+results/**
+fixtures/**/*.patch
+```
+
+The excluded files skip the whitespace, end-of-file, large-file, ruff, shellcheck, shfmt, prettier, hadolint, yamllint and compose checks. To exclude a directory, write `dir/**`, because a bare `dir` or `dir/` matches nothing. A pattern git rejects fails the run. The excluded files are still scanned by gitleaks, so exclude a path from gitleaks with an allowlist in `.gitleaks.toml`. eslint, prettier on a repo with a prettier config, and PSScriptAnalyzer read their own ignore files and do not use `.ci-exclude`. The pre-push hook does not read it either; mirror the paths in an `exclude:` regex in `.pre-commit-config.yaml`.
+
 `ai-review.yml` runs on pull requests, after `baseline`. It asks Jev, TypeSafe's decision model (`typesafe/jev-1.14`, $0.042 per million input tokens, output free), six yes/no questions about the diff through the OpenRouter Decisions API (`POST https://openrouter.ai/api/v1/decisions`). Jev is not a chat model. It returns a probability per question, not text. The workflow posts the answers as one comment, and later pushes to the same PR update that comment.
 
 The questions each ask whether there is a problem: obvious bug, breaks a review rule, secret or credential, debug leftovers, tests missing, and out of scope. The state sent with them holds the PR title and description, the rules, the list of changed files and the diff.
