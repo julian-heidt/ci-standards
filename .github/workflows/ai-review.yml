@@ -177,7 +177,7 @@ jobs:
               `Pull request #${issue_number}: ${pr.title}`,
               `Base: ${pr.base.ref}, head: ${pr.head.ref} at ${sha7}`,
               `Description:\n${(pr.body || '(empty)').slice(0, MAX_BODY_CHARS)}`,
-              `Merge state: ${mergeState}`,
+              `Merge state: ${mergeState}. A mergeable_state of unstable or blocked can mean only that checks, including this review, are still running. Only mergeable=false or mergeable_state=dirty means a conflict.`,
               `CI results (${failed} failed, ${pending} pending):\n${ciLines.length ? ciLines.join('\n') : '(none reported)'}`,
               `Diff notes:\n${notes.length ? notes.join('\n') : '(none)'}`,
               `Diff:\n${diff || '(empty)'}`,
