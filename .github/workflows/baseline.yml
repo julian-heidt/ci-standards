@@ -39,6 +39,8 @@ jobs:
       - name: Detect file types
         id: detect
         run: |
+          # The runner shell runs with -e and pipefail. grep exits 1 on no match, which is fine here.
+          set +e +o pipefail
           set -u
           out="$RUNNER_TEMP/lists"
           mkdir -p "$out"
