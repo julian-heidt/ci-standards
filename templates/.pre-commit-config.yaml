@@ -61,7 +61,7 @@ repos:
 
       - id: prettier
         name: prettier
-        entry: npx --yes prettier@3.10.3 --check
+        entry: npx --yes prettier --check
         language: system
         types_or: [javascript, jsx, ts, tsx]
 
