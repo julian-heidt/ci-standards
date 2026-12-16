@@ -1,0 +1,79 @@
+# Copy to .pre-commit-config.yaml in the repo, then run once:
+#   pre-commit install
+# Everything runs at pre-push, so commits stay fast. The same checks run in
+# baseline.yml on GitHub. Hooks for languages the repo does not use skip
+# themselves because pre-commit matches on file type.
+#
+# Needs on PATH: pre-commit, gitleaks, and for the local hooks below, node
+# (prettier), docker (compose config) and pwsh (PSScriptAnalyzer).
+default_install_hook_types: [pre-push]
+default_stages: [pre-push]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.15.0-1
+    hooks:
+      - id: shfmt
+        args: [-i, "2", -ci, -d]
+
+  - repo: https://github.com/AleksaC/hadolint-py
+    rev: v2.16.1
+    hooks:
+      - id: hadolint
+        args: [--failure-threshold, warning]
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: [-d, "{extends: relaxed, rules: {document-start: disable, line-length: disable, truthy: {check-keys: false}}}"]
+
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks git --redact --no-banner --verbose .
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: prettier
+        name: prettier
+        entry: npx --yes prettier@3.10.3 --check
+        language: system
+        types_or: [javascript, jsx, ts, tsx]
+
+      - id: compose-config
+        name: docker compose config
+        entry: bash -c 'for f in "$@"; do docker compose -f "$f" config --quiet --no-env-resolution || exit 1; done' --
+        language: system
+        files: (^|/)[^/]*(compose|stack)[^/]*\.ya?ml$
+
+      - id: psscriptanalyzer
+        name: PSScriptAnalyzer
+        entry: pwsh -NoProfile -Command "$r = Invoke-ScriptAnalyzer -Path . -Recurse -Settings @{Severity=@('Error','Warning');ExcludeRules=@('PSAvoidUsingWriteHost')}; if ($r) { $r | Format-Table -AutoSize; exit 1 }"
+        language: system
+        files: \.(ps1|psm1)$
+        pass_filenames: false
