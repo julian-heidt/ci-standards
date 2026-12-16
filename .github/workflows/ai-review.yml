@@ -6,6 +6,7 @@ name: ai-review
 # answers as one comment that later runs update in place, and fails the check
 # when any answer is a likely problem. It never approves or requests changes.
 # CI results and merge state come from the GitHub API, not from the model.
+# A separate job assigns julian-heidt to PRs written by anyone else.
 
 on:
   workflow_call:
@@ -31,6 +32,28 @@ env:
   AI_REVIEW_MODEL: typesafe/jev-1.14
 
 jobs:
+  # Julian gets many work review requests, so a PR he did not write gets him as
+  # assignee instead. The review job below does not depend on this one.
+  assign:
+    name: assign
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Assign julian-heidt
+        # Fork PRs get a read-only token, so a failure here only warns.
+        continue-on-error: true
+        if: >-
+          ${{ github.event.pull_request.user.login != 'julian-heidt'
+          && !contains(github.event.pull_request.assignees.*.login, 'julian-heidt') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: gh pr edit "$PR_NUMBER" --repo "$REPO" --add-assignee julian-heidt
+
   review:
     name: review
     if: ${{ github.event_name == 'pull_request' }}
