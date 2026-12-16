@@ -225,7 +225,9 @@ jobs:
             core.info(`Requests: ${used.length}, files: ${files.length}, model ${MODEL}`);
 
             async function ask(batch) {
-              const body = JSON.stringify({ model: MODEL, state: { ...baseState, diff: batch.diff }, questions: QUESTIONS });
+              // OpenRouter's content filter answers HTTP 403 to any request that contains an IPv4 address.
+              const body = JSON.stringify({ model: MODEL, state: { ...baseState, diff: batch.diff }, questions: QUESTIONS })
+                .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'x.x.x.x');
               let res;
               for (let attempt = 0; attempt < 2; attempt++) {
                 try {
