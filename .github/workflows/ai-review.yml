@@ -92,8 +92,8 @@ jobs:
               },
               debug_leftovers: {
                 type: 'noul',
-                instructions: 'Does the diff add debug prints, commented-out code or TODO comments?',
-                criteria: { true: 'An added line is a debug print, commented-out code or a TODO.', false: 'Added output and comments are intentional.' },
+                instructions: 'Does the diff add debug prints, commented-out code or TODO comments? Output that a script or CLI produces on purpose for its user is not a debug print.',
+                criteria: { true: 'An added line is a leftover debug print, commented-out code or a TODO.', false: 'Added output and comments are intentional.' },
               },
               tests_missing: {
                 type: 'noul',
