@@ -131,10 +131,6 @@ def main() -> None:
         "--branch", help="branch to protect, default is the repo's default branch"
     )
     parser.add_argument(
-        "--agent-user",
-        help="machine account to add as a collaborator with write access",
-    )
-    parser.add_argument(
         "--require-check",
         action="append",
         default=[],
@@ -176,12 +172,7 @@ def main() -> None:
     print(f"\n1. Protect {branch} with:")
     print(json.dumps(payload, indent=2))
     print("\n2. Enable auto-merge on the repo (allow_auto_merge=true).")
-    if args.agent_user:
-        print(
-            f"3. Add {args.agent_user} as a collaborator with write access (the account must accept the invite)."
-        )
-    else:
-        print("3. No --agent-user given, so no collaborator is added.")
+    print("3. Delete head branches after merge (delete_branch_on_merge=true).")
     print(
         f"4. Set the repo secret {SECRET_NAME} from {args.env_file}, piped over stdin. Value in file: {'found' if secret_value else 'MISSING'}."
     )
@@ -220,17 +211,12 @@ def main() -> None:
         sys.exit(f"Enabling auto-merge failed (HTTP {status}): {message}")
     print("Auto-merge enabled.")
 
-    if args.agent_user:
-        status, _, message = gh_api(
-            "PUT",
-            f"repos/{args.repo}/collaborators/{args.agent_user}",
-            {"permission": "push"},
-        )
-        if status != 200:
-            sys.exit(f"Adding {args.agent_user} failed (HTTP {status}): {message}")
-        print(
-            f"Added {args.agent_user} with write access. The account has to accept the invitation."
-        )
+    status, _, message = gh_api(
+        "PATCH", f"repos/{args.repo}", {"delete_branch_on_merge": True}
+    )
+    if status != 200:
+        sys.exit(f"Enabling delete-on-merge failed (HTTP {status}): {message}")
+    print("Delete-on-merge enabled.")
 
     proc = gh(["secret", "set", SECRET_NAME, "--repo", args.repo], stdin=secret_value)
     if proc.returncode != 0:

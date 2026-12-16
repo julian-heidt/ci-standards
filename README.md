@@ -50,7 +50,7 @@ The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. To change it, pick 
 ## Add a repo
 
 1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
-2. Run the setup script (below) to protect main, enable auto-merge and set the secret.
+2. Run the setup script (below) to protect main, enable auto-merge and delete-on-merge, and set the secret.
 3. Open a PR with the two files. The checks are required from then on, so the PR itself shows whether the repo passes the baseline.
 
 Private repos can call these workflows only because this repo's Actions access is set to "Accessible from repositories owned by the user". It was set once with:
@@ -85,12 +85,14 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
 
 1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
 2. Turns on auto-merge for the repo.
-3. Adds the machine account as a collaborator with write access, when `--agent-user` is given. The account has to accept the invitation.
+3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
 4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
+
+The script does not add collaborators. Agents act as GitHub Apps (`julian-heidt-jarvis` on rack-pc, `julian-heidt-dume` on ai-laptop) that are installed on all of Julian's repos, so they already have repo access.
 
 ```sh
 python scripts/setup-repo.py --repo julian-heidt/NAME --dry-run
-python scripts/setup-repo.py --repo julian-heidt/NAME --agent-user julian-heidt-agent
+python scripts/setup-repo.py --repo julian-heidt/NAME
 ```
 
 Every step sets state, so re-running is safe. Run it again after changing the required checks or rotating the key. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
