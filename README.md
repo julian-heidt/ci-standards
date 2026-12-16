@@ -36,16 +36,21 @@ Settings that differ from each tool's defaults:
 - PSScriptAnalyzer fails on errors and warnings except `PSAvoidUsingWriteHost`. A `PSScriptAnalyzerSettings.psd1` in the repo replaces that.
 - gitleaks uses `.gitleaks.toml` when the repo has one.
 
-`ai-review.yml` runs on pull requests, after `baseline`. It collects the diff, the CI results for the head commit, the merge state, the default rules in the workflow and the repo's `REVIEW.md`. It sends them in one prompt to `deepseek/deepseek-v4-flash-0731` on OpenRouter ($0.06 per million input tokens, $0.18 per million output tokens when picked) and posts the answer as one comment. Later pushes to the same PR update that comment.
+`ai-review.yml` runs on pull requests, after `baseline`. It asks Jev, TypeSafe's decision model (`typesafe/jev-1.14`, $0.042 per million input tokens, output free), six yes/no questions about the diff through the OpenRouter Decisions API (`POST https://openrouter.ai/api/v1/decisions`). Jev is not a chat model. It returns a probability per question, not text. The workflow posts the answers as one comment, and later pushes to the same PR update that comment.
 
-- It is a comment only. It never approves or requests changes, and the check is green whenever the review ran, even when the verdict is "blockers found". Julian's approval is the gate.
-- `REVIEW.md` is read from the base branch, so a PR cannot loosen its own review.
-- The prompt holds at most 100,000 characters of diff and 20,000 per file. Lock files are skipped. The comment says so when anything was cut.
+The questions each ask whether there is a problem: obvious bug, breaks a review rule, secret or credential, debug leftovers, tests missing, and out of scope. The state sent with them holds the PR title and description, the rules, the list of changed files and the diff.
+
+- P(problem) of 0.7 or more on any question fails the check. From 0.4 up to 0.7 the check passes and the row is marked unsure. Below 0.4 it passes.
+- The comment is a table with each question, its answer, its probability and its result. It lists the files in each request and says whether anything was truncated.
+- CI results and merge state come from the GitHub API and are listed separately in the comment. The model is not asked about them.
+- It is a comment only. It never approves or requests changes. Julian's approval is the gate.
+- `REVIEW.md` is read from the base branch, so a PR cannot loosen its own review. The default rules are in the workflow.
+- A request holds about 30,000 bytes, just under the size where Jev switches to a slower, less accurate long-context mode. A larger diff is split per file into up to six requests, and each question shows its worst answer. A single file bigger than one request is cut, and the comment says so. Lock files are skipped.
 - If the key is missing or OpenRouter fails, the job fails and the comment says why. It does not quietly pass.
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
-- The workflow input `dry-run: true` builds the prompt and posts a stub comment without calling the model. It exists for testing the plumbing.
+- The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
 
-The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. To change it, pick a new id on OpenRouter and edit that one line.
+The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
 ## Add a repo
 
