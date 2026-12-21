@@ -117,7 +117,9 @@ Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub an
 
 ## Agents
 
-Agents should open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The `assign` job covers PRs opened without it.
+Agents open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The `assign` job covers PRs opened without it.
+
+Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. PRs Julian opens by hand stay manual.
 
 ## Pre-push hook
 
