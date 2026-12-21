@@ -228,7 +228,9 @@ def pull_request_filters(text: str) -> list[str]:
         if node is not None:
             found.update(k for k in FILTER_KEYS if k in node["children"])
             # Flow style: `pull_request: { paths: [...] }`
-            found.update(re.findall(r"(?<![\w-])(paths-ignore|paths)\s*:", node["value"]))
+            found.update(
+                re.findall(r"(?<![\w-])(paths-ignore|paths)\s*:", node["value"])
+            )
     # Flow style: `on: { pull_request: { paths: [...] } }`
     for event in PR_EVENTS:
         for body in re.findall(event + r"\s*:\s*\{([^{}]*)\}", trigger["value"]):
@@ -326,11 +328,15 @@ def fetch_workflows(repo: str, ref: str) -> tuple[dict[str, str], str]:
     return files, ""
 
 
-def check_path_filters(repo: str, ref: str, checks: list[str]) -> list[tuple[str, str, list[str]]]:
+def check_path_filters(
+    repo: str, ref: str, checks: list[str]
+) -> list[tuple[str, str, list[str]]]:
     """Print warnings for unverifiable checks and return the path-filtered ones."""
     workflows, error = fetch_workflows(repo, ref)
     if error:
-        print(f"Warning: could not read all workflows of {repo}: {error}", file=sys.stderr)
+        print(
+            f"Warning: could not read all workflows of {repo}: {error}", file=sys.stderr
+        )
     filtered, unmatched = find_path_filtered(checks, workflows)
     for check in unmatched:
         print(
@@ -340,7 +346,9 @@ def check_path_filters(repo: str, ref: str, checks: list[str]) -> list[tuple[str
     return filtered
 
 
-def print_path_filtered(filtered: list[tuple[str, str, list[str]]], file=sys.stderr) -> None:
+def print_path_filtered(
+    filtered: list[tuple[str, str, list[str]]], file=sys.stderr
+) -> None:
     for check, path, filters in filtered:
         print(
             f"  '{check}' comes from {path}, whose pull_request trigger has {', '.join(filters)}.",
@@ -352,7 +360,9 @@ def audit(repo: str, branch: str) -> None:
     """Report required checks that come from path-filtered workflows. Changes nothing."""
     status, data, message = gh_api("GET", f"repos/{repo}/branches/{branch}/protection")
     if status == 404:
-        print(f"{branch} is not protected, so no checks are required. Nothing to audit.")
+        print(
+            f"{branch} is not protected, so no checks are required. Nothing to audit."
+        )
         return
     if status != 200 or not isinstance(data, dict):
         sys.exit(
@@ -371,9 +381,13 @@ def audit(repo: str, branch: str) -> None:
     if not filtered:
         print("No required check comes from a path-filtered workflow.")
         return
-    print("Required checks from path-filtered workflows (these stay pending on PRs that skip the paths):")
+    print(
+        "Required checks from path-filtered workflows (these stay pending on PRs that skip the paths):"
+    )
     print_path_filtered(filtered, file=sys.stdout)
-    print("Fix: remove the paths filter and decide inside the job. See 'Repo-specific tests' in the README.")
+    print(
+        "Fix: remove the paths filter and decide inside the job. See 'Repo-specific tests' in the README."
+    )
     sys.exit(EXIT_PATH_FILTERED)
 
 
@@ -417,7 +431,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.audit and args.require_check:
-        parser.error("--audit only reads the current required checks, drop --require-check")
+        parser.error(
+            "--audit only reads the current required checks, drop --require-check"
+        )
 
     status, repo_info, message = gh_api("GET", f"repos/{args.repo}")
     if status != 200 or not isinstance(repo_info, dict):
@@ -445,7 +461,10 @@ def main() -> None:
             )
             sys.exit(EXIT_PATH_FILTERED)
         if filtered:
-            print("Warning: --allow-path-filtered given, requiring path-filtered checks:", file=sys.stderr)
+            print(
+                "Warning: --allow-path-filtered given, requiring path-filtered checks:",
+                file=sys.stderr,
+            )
             print_path_filtered(filtered)
     visibility = "private" if repo_info.get("private") else "public"
     can_admin = bool((repo_info.get("permissions") or {}).get("admin"))

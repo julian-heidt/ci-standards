@@ -58,22 +58,33 @@ class PullRequestFilters(unittest.TestCase):
         self.assertEqual(setup_repo.pull_request_filters(UNFILTERED), [])
 
     def test_on_as_scalar_and_lists(self):
-        for header in ("on: pull_request", "on: [push, pull_request]", "on:\n  - push\n  - pull_request"):
+        for header in (
+            "on: pull_request",
+            "on: [push, pull_request]",
+            "on:\n  - push\n  - pull_request",
+        ):
             with self.subTest(header=header):
-                self.assertEqual(setup_repo.pull_request_filters(header + "\njobs: {}\n"), [])
+                self.assertEqual(
+                    setup_repo.pull_request_filters(header + "\njobs: {}\n"), []
+                )
 
     def test_quoted_and_boolean_on_key(self):
         body = "  pull_request:\n    paths: ['a/**']\n"
         for key in ('"on"', "'on'", "true", "True"):
             with self.subTest(key=key):
-                self.assertEqual(setup_repo.pull_request_filters(f"{key}:\n{body}"), ["paths"])
+                self.assertEqual(
+                    setup_repo.pull_request_filters(f"{key}:\n{body}"), ["paths"]
+                )
 
     def test_flow_style(self):
         self.assertEqual(
-            setup_repo.pull_request_filters("on:\n  pull_request: { paths: ['a'] }\n"), ["paths"]
+            setup_repo.pull_request_filters("on:\n  pull_request: { paths: ['a'] }\n"),
+            ["paths"],
         )
         self.assertEqual(
-            setup_repo.pull_request_filters("on: { pull_request: { paths-ignore: ['a'] } }\n"),
+            setup_repo.pull_request_filters(
+                "on: { pull_request: { paths-ignore: ['a'] } }\n"
+            ),
             ["paths-ignore"],
         )
 
@@ -88,9 +99,12 @@ class PullRequestFilters(unittest.TestCase):
 class CheckMatching(unittest.TestCase):
     def test_matrix_check_matches_job_id(self):
         filtered, unmatched = setup_repo.find_path_filtered(
-            ["build (backend)", "build (frontend)"], {".github/workflows/ci.yml": FILTERED}
+            ["build (backend)", "build (frontend)"],
+            {".github/workflows/ci.yml": FILTERED},
         )
-        self.assertEqual([f[0] for f in filtered], ["build (backend)", "build (frontend)"])
+        self.assertEqual(
+            [f[0] for f in filtered], ["build (backend)", "build (frontend)"]
+        )
         self.assertEqual(filtered[0][1:], (".github/workflows/ci.yml", ["paths"]))
         self.assertEqual(unmatched, [])
 
@@ -101,8 +115,13 @@ class CheckMatching(unittest.TestCase):
         files = {"ci.yml": text}
         for check in ("build", "Compile"):
             with self.subTest(check=check):
-                self.assertEqual(len(setup_repo.find_path_filtered([check], files)[0]), 1)
-        self.assertEqual(setup_repo.find_path_filtered(["build (backend)"], files), ([], ["build (backend)"]))
+                self.assertEqual(
+                    len(setup_repo.find_path_filtered([check], files)[0]), 1
+                )
+        self.assertEqual(
+            setup_repo.find_path_filtered(["build (backend)"], files),
+            ([], ["build (backend)"]),
+        )
 
     def test_expression_in_job_name(self):
         text = "on:\n  pull_request:\n    paths: ['a']\njobs:\n  x:\n    name: build (${{ matrix.part }})\n    strategy:\n      matrix:\n        part: [a]\n"
@@ -111,11 +130,15 @@ class CheckMatching(unittest.TestCase):
 
     def test_reusable_workflow_caller(self):
         text = "on:\n  pull_request:\n    paths: ['a']\njobs:\n  baseline:\n    uses: o/r/.github/workflows/baseline.yml@main\n"
-        filtered, _ = setup_repo.find_path_filtered(["baseline / gate"], {"ci.yml": text})
+        filtered, _ = setup_repo.find_path_filtered(
+            ["baseline / gate"], {"ci.yml": text}
+        )
         self.assertEqual(len(filtered), 1)
 
     def test_step_uses_does_not_make_job_reusable(self):
-        filtered, unmatched = setup_repo.find_path_filtered(["build / x"], {"ci.yml": FILTERED})
+        filtered, unmatched = setup_repo.find_path_filtered(
+            ["build / x"], {"ci.yml": FILTERED}
+        )
         self.assertEqual((filtered, unmatched), ([], ["build / x"]))
 
     def test_unfiltered_workflow_passes_and_unknown_check_is_unmatched(self):
