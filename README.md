@@ -94,6 +94,36 @@ Add the job to `needs` on `ai-review` so the review sees its result, then make i
 python scripts/setup-repo.py --repo julian-heidt/NAME --require-check tests
 ```
 
+Every required check must run on every pull request. Do not put `paths:`, `paths-ignore:` or `branches:` filters on the `pull_request` trigger of a workflow that holds a required job. When a PR skips the filter, the workflow never starts, the required check stays pending forever, and even an approved PR stays blocked.
+
+To run work only for some paths, run the job always and decide inside it. Compare against the base branch in the first step, and put an `if:` on the later steps. The job still finishes with success when it has nothing to do, so the check reports:
+
+```yaml
+on:
+  pull_request:          # no paths: or paths-ignore: here
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: changed
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if git diff --quiet "origin/$BASE...HEAD" -- backend/; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.run == 'true'
+        run: ./run-tests.sh
+```
+
+The setup script checks the `paths` part of this rule. `--require-check` reads the repo's workflows and refuses when the workflow behind the check has `paths` or `paths-ignore` on `pull_request`. `--audit` reports the same problem for the checks that are already required.
+
 Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a plain list of things to flag or ignore.
 
 ## The setup script
@@ -115,6 +145,8 @@ python scripts/setup-repo.py --repo julian-heidt/NAME
 Every step sets state, so re-running is safe. Run it again after changing the required checks or rotating the key. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
 
 Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub answers 403 and the script exits with code 3 and a message saying so.
+
+Exit code 4 means a required check comes from a workflow with `paths` or `paths-ignore` on its `pull_request` trigger. Before applying any `--require-check`, the script reads the repo's `.github/workflows` and matches the check to a job by name or id, including matrix forms such as `build (backend)`. A match with a path filter stops the script with code 4 before anything changes. `--allow-path-filtered` overrides that. A check that matches no job only prints a warning. `--audit` reads the checks already required on the branch, prints the ones from path-filtered workflows, exits with code 4 if there are any, and changes nothing. Reading branch protection needs admin access, so with a read-only token the audit stops with the 403 message.
 
 ## Agents
 
