@@ -6,7 +6,8 @@ name: ai-review
 # answers as one comment that later runs update in place, and fails the check
 # when any answer is a likely problem. It never approves or requests changes.
 # CI results and merge state come from the GitHub API, not from the model.
-# A separate job assigns julian-heidt to PRs written by anyone else.
+# A separate job assigns julian-heidt to PRs written by anyone else, and
+# another enables auto-merge on every PR.
 
 on:
   workflow_call:
@@ -53,6 +54,34 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: gh pr edit "$PR_NUMBER" --repo "$REPO" --add-assignee julian-heidt
+
+  # Every PR gets auto-merge enabled. This is not a merge: branch protection
+  # still needs Julian's approval and the required checks before GitHub merges.
+  # The review job below does not depend on this one, and this job never fails.
+  automerge:
+    name: automerge
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge
+        # Fork PRs get a read-only token, and the repo may not allow auto-merge.
+        # Both only warn, so this job can never fail the required review check.
+        continue-on-error: true
+        # Drafts cannot have auto-merge. A PR that already has it is left alone.
+        if: >-
+          ${{ !github.event.pull_request.draft
+          && !github.event.pull_request.auto_merge }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          if ! gh pr merge "$PR_URL" --auto --squash; then
+            echo "::warning::Could not enable auto-merge on $PR_URL. Allow auto-merge in the repo settings (scripts/setup-repo.py does this), or enable it by hand."
+          fi
 
   review:
     name: review
