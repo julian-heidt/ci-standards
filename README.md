@@ -60,12 +60,13 @@ The questions each ask whether there is a problem: obvious bug, breaks a review 
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 - The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
 - A separate `assign` job in the same workflow adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The job needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The job skips PRs Julian wrote and PRs he is already assigned to.
+- A separate `automerge` job in the same workflow runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after Julian's approving review and the required checks pass. The job skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the job logs a warning and still passes, so it never fails `ai-review / review`. The job needs `contents: write` and `pull-requests: write`. `templates/ci.yml` grants both, and a caller with a narrower `permissions:` block must add `contents: write`. The template also lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the job. **Order:** callers must grant `contents: write` before this job reaches `main`, because a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge the change that adds the job.
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
 ## Add a repo
 
-1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
+1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` block as is, including `contents: write`, which the `automerge` job needs. An existing repo must have that line before the `automerge` job reaches `main`. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
 2. Run the setup script (below) to protect main, enable auto-merge and delete-on-merge, and set the secret.
 3. Open a PR with the two files. The checks are required from then on, so the PR itself shows whether the repo passes the baseline.
 
@@ -100,7 +101,7 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
 `scripts/setup-repo.py` takes a repo and uses the `gh` login of whoever runs it, so run it as Julian. It:
 
 1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
-2. Turns on auto-merge for the repo.
+2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the `automerge` job needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
 4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
 
@@ -119,7 +120,7 @@ Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub an
 
 Agents open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The `assign` job covers PRs opened without it.
 
-Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. PRs Julian opens by hand stay manual.
+Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. The `automerge` job now does the same for every PR, so the agent command is a harmless repeat and a PR opened without it is still covered.
 
 ## Pre-push hook
 

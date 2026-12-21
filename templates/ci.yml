@@ -6,11 +6,14 @@ name: ci
 
 on:
   pull_request:
+    # ready_for_review lets the automerge job act when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
 permissions:
-  contents: read
+  # write: the automerge job in ai-review.yml enables auto-merge.
+  contents: write
   pull-requests: write
   checks: read
   statuses: read
