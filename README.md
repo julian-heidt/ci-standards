@@ -64,6 +64,22 @@ The questions each ask whether there is a problem: obvious bug, breaks a review 
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
+## Post-merge dispatch
+
+Auto-merge merges as `GITHUB_TOKEN`, and GitHub starts no workflows for a push made with that token. A repo whose `main` has a push-triggered workflow, such as an image build that a deploy pulls from, would merge a PR and never run it. `workflow_dispatch` is the documented exception: `GITHUB_TOKEN` may start a workflow that way. A review event is created by Julian, so it does start workflows.
+
+`post-merge-dispatch.yml` is a reusable workflow that uses both facts. The caller runs it on `pull_request_review`. It does nothing unless the review is an approval on a PR from the same repo, not a fork, into the default branch. It then checks the PR every 15 seconds for up to 20 minutes. That covers the time the required checks take to finish, since auto-merge waits for them. When the PR is merged, it runs `gh workflow run FILE --ref main` for each file in the `dispatch` input. If the PR is closed without merging, or is still open after 20 minutes, it logs a notice and ends without failing. A file that does not exist or has no `workflow_dispatch` trigger logs a warning and does not fail the run. A second approval of the same PR cancels the first run, so the dispatch happens once.
+
+The input:
+
+| Input | Meaning |
+| --- | --- |
+| `dispatch` | Workflow file names to dispatch after the merge, separated by spaces or newlines, for example `build.yml` |
+
+The job needs `actions: write`, `pull-requests: read` and `contents: read`, and uses only `GITHUB_TOKEN`. `templates/ci.yml` grants `actions: write` in its `permissions:` block, so a caller with a narrower block must add it.
+
+To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and set `dispatch`. Every workflow it names must have `workflow_dispatch:` under `on:`, next to its `push:` trigger. The template skips `baseline` on review events, and the `ai-review` jobs already run only on pull requests, so an approval runs nothing else. A repo with no push-on-main workflow can delete the `pull_request_review` trigger and the job. Julian approves after the checks finish, so the wait is usually short. A dispatched run starts from the tip of `main`, which includes the merged PR and anything merged after it.
+
 ## Add a repo
 
 1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` block as is, including `contents: write`, which the `automerge` job needs. An existing repo must have that line before the `automerge` job reaches `main`. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
