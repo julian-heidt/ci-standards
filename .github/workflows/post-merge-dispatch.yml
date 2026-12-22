@@ -1,0 +1,76 @@
+name: post-merge-dispatch
+
+# Reusable workflow for pull_request_review events. GitHub starts no workflows
+# for a push made with GITHUB_TOKEN, so a PR that auto-merge merges never runs
+# the repo's push-on-main workflows (image builds, deploys). workflow_dispatch
+# is the documented exception, so this workflow waits for the approved PR to
+# merge and then dispatches the workflows named in the `dispatch` input.
+# Each of those workflows needs `workflow_dispatch:` in its `on:` block.
+
+on:
+  workflow_call:
+    inputs:
+      dispatch:
+        description: Workflow files to dispatch on the default branch after the merge, separated by spaces or newlines, for example build.yml.
+        type: string
+        required: true
+
+permissions:
+  actions: write
+  pull-requests: read
+  contents: read
+
+jobs:
+  dispatch:
+    name: dispatch
+    # Approvals only, on a PR from this repo into the default branch.
+    if: >-
+      ${{ github.event_name == 'pull_request_review'
+      && github.event.review.state == 'approved'
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # A second approval of the same PR replaces the first run, so the
+    # dispatch happens once.
+    concurrency:
+      group: post-merge-dispatch-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Wait for the merge, then dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          WORKFLOWS: ${{ inputs.dispatch }}
+        run: |
+          state=""
+          # 80 polls, 15 seconds apart: about 20 minutes.
+          for _ in $(seq 1 80); do
+            if ! state=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json state,mergeCommit --jq '.state'); then
+              echo "::warning::Could not read PR #$PR_NUMBER, will retry."
+              state=""
+            fi
+            case "$state" in MERGED | CLOSED) break ;; esac
+            sleep 15
+          done
+
+          if [ "$state" = "CLOSED" ]; then
+            echo "::notice::PR #$PR_NUMBER was closed without merging. Nothing to dispatch."
+            exit 0
+          fi
+          if [ "$state" != "MERGED" ]; then
+            echo "::notice::PR #$PR_NUMBER did not merge within 20 minutes. Nothing dispatched."
+            exit 0
+          fi
+
+          merge_sha=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // ""')
+          echo "PR #$PR_NUMBER merged as ${merge_sha:-unknown}. Dispatching on $BASE_REF."
+          for wf in $WORKFLOWS; do
+            if gh workflow run "$wf" --repo "$REPO" --ref "$BASE_REF"; then
+              echo "Dispatched $wf."
+            else
+              echo "::warning::Could not dispatch $wf. Check that the file exists and has workflow_dispatch in its on: block."
+            fi
+          done

@@ -10,16 +10,22 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  # Starts post-merge-dispatch when Julian approves. The other jobs skip it.
+  pull_request_review:
+    types: [submitted]
 
 permissions:
   # write: the automerge job in ai-review.yml enables auto-merge.
   contents: write
   pull-requests: write
+  # write: post-merge-dispatch runs `gh workflow run`.
+  actions: write
   checks: read
   statuses: read
 
 jobs:
   baseline:
+    if: ${{ github.event_name != 'pull_request_review' }}
     uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@main
 
   # tests:
@@ -33,3 +39,13 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@main
     secrets: inherit
+
+  # GitHub starts no workflows for a merge made with GITHUB_TOKEN, so after
+  # Julian approves, this waits for the merge and dispatches the repo's
+  # push-on-main workflows. Each one needs `workflow_dispatch:`. Delete this
+  # job and the pull_request_review trigger if the repo has no such workflow.
+  # post-merge-dispatch:
+  #   if: ${{ github.event_name == 'pull_request_review' }}
+  #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@main
+  #   with:
+  #     dispatch: build.yml deploy.yml
