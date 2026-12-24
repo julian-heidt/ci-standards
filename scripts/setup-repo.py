@@ -106,7 +106,7 @@ def protection_payload(contexts: list[str]) -> dict:
         "required_pull_request_reviews": {
             "required_approving_review_count": 1,
             "dismiss_stale_reviews": True,
-            "require_code_owner_reviews": False,
+            "require_code_owner_reviews": True,
         },
         "restrictions": None,
         "allow_force_pushes": False,

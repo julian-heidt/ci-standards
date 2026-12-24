@@ -1,4 +1,4 @@
-"""Tests for the path-filter detection in setup-repo.py. Run: python scripts/test_setup_repo.py"""
+"""Tests for setup-repo.py. Run: python scripts/test_setup_repo.py"""
 
 import importlib.util
 import unittest
@@ -94,6 +94,14 @@ class PullRequestFilters(unittest.TestCase):
 
     def test_no_trigger(self):
         self.assertEqual(setup_repo.pull_request_filters("name: x\njobs: {}\n"), [])
+
+
+class ProtectionPayload(unittest.TestCase):
+    def test_requires_one_code_owner_review(self):
+        reviews = setup_repo.protection_payload(["a"])["required_pull_request_reviews"]
+        self.assertIs(reviews["require_code_owner_reviews"], True)
+        self.assertEqual(reviews["required_approving_review_count"], 1)
+        self.assertIs(reviews["dismiss_stale_reviews"], True)
 
 
 class CheckMatching(unittest.TestCase):

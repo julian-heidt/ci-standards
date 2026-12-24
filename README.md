@@ -146,7 +146,9 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
 
 `scripts/setup-repo.py` takes a repo and uses the `gh` login of whoever runs it, so run it as Julian. It:
 
-1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
+1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, a code owner review required, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
+
+   The code owner rule needs `.github/CODEOWNERS` with `* @julian-heidt` on the default branch. With it, an approval from an agent app does not unlock a merge. Without the file the rule does nothing.
 2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the `automerge` job needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
 4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
