@@ -1,3 +1,0 @@
-services:
-  app:
-    image: nginx:1.31.11-alpine
