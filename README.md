@@ -8,7 +8,7 @@ The design and the decisions behind it are in `plans/ci-and-agent-merging.md` in
 
 A repo calls two reusable workflows from its own `.github/workflows/ci.yml`.
 
-`baseline.yml` runs on pull requests and on pushes to main. Each language check runs only when the repo has files of that type.
+`baseline.yml` runs on pull requests, and on pushes to main in public repos. A private repo skips the push run, because its minutes are billed and the change already passed on the PR. That gives up two things: catching a break from two PRs that each passed alone, and checking a direct push to main. Each language check runs only when the repo has files of that type.
 
 | Check | Runs when the repo has |
 | --- | --- |
@@ -16,15 +16,17 @@ A repo calls two reusable workflows from its own `.github/workflows/ci.yml`.
 | gitleaks over the full git history | always |
 | ruff check and ruff format --check | `.py` files |
 | shellcheck and shfmt -d | `.sh` or `.bash` files, or files with a shell shebang |
-| PSScriptAnalyzer, on a Windows runner | `.ps1` or `.psm1` files |
+| PSScriptAnalyzer, in `pwsh` on Linux | `.ps1` or `.psm1` files |
 | eslint, and prettier --check | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` files |
 | hadolint | a `Dockerfile`, `Dockerfile.*` or `*.Dockerfile` |
 | yamllint | `.yml` or `.yaml` files |
 | `docker compose config` | YAML files with a top-level `services:` key |
 
-Every step runs even when an earlier one fails, so one run lists every problem. The final `gate` job passes only when all of them passed or were skipped. That job, shown as `baseline / gate`, is the check branch protection requires.
+All checks are steps of one job, `gate`. Each check step runs even when an earlier one fails, so one run lists every problem, and the job fails if any of them failed. That job, shown as `baseline / gate`, is the check branch protection requires.
 
-Tool versions are pinned at the top of `baseline.yml`, and the downloaded binaries are checked against SHA-256 sums. The Linux job costs one runner for a few minutes. The Windows job starts only for repos with PowerShell files, and Windows minutes count double on private repos.
+Tool versions are pinned at the top of `baseline.yml`, and the downloaded binaries are checked against SHA-256 sums. The job runs on `ubuntu-slim`, the 1 vCPU runner, which costs a third as much per minute as `ubuntu-latest` and stops a job after 15 minutes.
+
+PSScriptAnalyzer runs there too. The step first defines the aliases that Windows has and Linux lacks, so `PSAvoidUsingCmdletAliases` still reports `ls`, `rm` or `sort`. It is still weaker than on Windows, because Windows-only cmdlets do not exist on Linux and rules that look a command up cannot see them. For example, `New-Service` without its mandatory parameters passes, and so does `service` written for `Get-Service`.
 
 Settings that differ from each tool's defaults:
 
@@ -59,8 +61,9 @@ The questions each ask whether there is a problem: obvious bug, breaks a review 
 - If the key is missing or OpenRouter fails, the job fails and the comment says why. It does not quietly pass.
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 - The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
-- A separate `assign` job in the same workflow adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The job needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The job skips PRs Julian wrote and PRs he is already assigned to.
-- A separate `automerge` job in the same workflow runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after Julian's approving review and the required checks pass. The job skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the job logs a warning and still passes, so it never fails `ai-review / review`. The job needs `contents: write` and `pull-requests: write`. `templates/ci.yml` grants both, and a caller with a narrower `permissions:` block must add `contents: write`. The template also lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the job. **Order:** callers must grant `contents: write` before this job reaches `main`, because a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge the change that adds the job.
+- The first step of the `review` job adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The step needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The step skips PRs Julian wrote and PRs he is already assigned to.
+- The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after Julian's approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step.
+- Because of that step, the `review` job holds `contents: write` and `pull-requests: write`. The job never checks out the repo and runs nothing from the PR, and it has to stay that way. `templates/ci.yml` grants both permissions, and a caller with a narrower `permissions:` block must add `contents: write`. **Order:** a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge a change here that asks for more.
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
@@ -68,13 +71,16 @@ The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13`
 
 Auto-merge merges as `GITHUB_TOKEN`, and GitHub starts no workflows for a push made with that token. A repo whose `main` has a push-triggered workflow, such as an image build that a deploy pulls from, would merge a PR and never run it. `workflow_dispatch` is the documented exception: `GITHUB_TOKEN` may start a workflow that way. A review event is created by Julian, so it does start workflows.
 
-`post-merge-dispatch.yml` is a reusable workflow that uses both facts. The caller runs it on `pull_request_review`. It does nothing unless the review is an approval on a PR from the same repo, not a fork, into the default branch. It then checks the PR every 15 seconds for up to 20 minutes. That covers the time the required checks take to finish, since auto-merge waits for them. When the PR is merged, it runs `gh workflow run FILE --ref main` for each file in the `dispatch` input. If the PR is closed without merging, or is still open after 20 minutes, it logs a notice and ends without failing. A file that does not exist or has no `workflow_dispatch` trigger logs a warning and does not fail the run. A second approval of the same PR cancels the first run, so the dispatch happens once.
+`post-merge-dispatch.yml` is a reusable workflow that uses both facts. The caller runs it on `pull_request_review`. It does nothing unless the review is an approval on a PR from the same repo, not a fork, into the default branch. It then checks the PR every 15 seconds for up to 20 minutes. That covers the time the required checks take to finish, since auto-merge waits for them. When the PR is merged, it goes on only if GitHub Actions did the merge, because a merge by Julian or an app already starts the push workflows. It then runs `gh workflow run FILE --ref main` for each file in the `dispatch` input. If the PR is closed without merging, or is still open after 20 minutes, it logs a notice and ends without failing. A file that does not exist or has no `workflow_dispatch` trigger logs a warning and does not fail the run. A second approval of the same PR cancels the first run, so the dispatch happens once.
 
-The input:
+The inputs:
 
 | Input | Meaning |
 | --- | --- |
 | `dispatch` | Workflow file names to dispatch after the merge, separated by spaces or newlines, for example `build.yml` |
+| `paths` | Optional. An extended regex, not a glob, matched against the names of the files the PR changed, for example `^src/.*\.ts$`. The workflows are dispatched only when a file matches. Empty means always dispatch. If the file list cannot be read or grep rejects the regex, it dispatches. |
+
+`workflow_dispatch` ignores a workflow's `paths:` filter, so set `paths` to match the filter on the push trigger. It applies to every file named in `dispatch`.
 
 The job needs `actions: write`, `pull-requests: read` and `contents: read`, and uses only `GITHUB_TOKEN`. `templates/ci.yml` grants `actions: write` in its `permissions:` block, so a caller with a narrower block must add it.
 
@@ -82,7 +88,7 @@ To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and se
 
 ## Add a repo
 
-1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` block as is, including `contents: write`, which the `automerge` job needs. An existing repo must have that line before the `automerge` job reaches `main`. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
+1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` block as is, including `contents: write`, which the auto-merge step in `ai-review.yml` needs. Without that line the `ai-review / review` check never runs. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
 2. Run the setup script (below) to protect main, enable auto-merge and delete-on-merge, and set the secret.
 3. Open a PR with the two files. The checks are required from then on, so the PR itself shows whether the repo passes the baseline.
 
@@ -149,7 +155,7 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
 1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, a code owner review required, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
 
    The code owner rule needs `.github/CODEOWNERS` with `* @julian-heidt` on the default branch. With it, an approval from an agent app does not unlock a merge. Without the file the rule does nothing.
-2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the `automerge` job needs.
+2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the auto-merge step in `ai-review.yml` needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
 4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
 
@@ -168,9 +174,9 @@ Exit code 4 means a required check comes from a workflow with `paths` or `paths-
 
 ## Agents
 
-Agents open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The `assign` job covers PRs opened without it.
+Agents open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The assign step in `ai-review.yml` covers PRs opened without it.
 
-Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. The `automerge` job now does the same for every PR, so the agent command is a harmless repeat and a PR opened without it is still covered.
+Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. The auto-merge step in `ai-review.yml` does the same for every PR, so the agent command is a harmless repeat and a PR opened without it is still covered.
 
 ## Pre-push hook
 

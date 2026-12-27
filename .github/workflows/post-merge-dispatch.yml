@@ -4,7 +4,8 @@ name: post-merge-dispatch
 # for a push made with GITHUB_TOKEN, so a PR that auto-merge merges never runs
 # the repo's push-on-main workflows (image builds, deploys). workflow_dispatch
 # is the documented exception, so this workflow waits for the approved PR to
-# merge and then dispatches the workflows named in the `dispatch` input.
+# merge and then dispatches the workflows named in the `dispatch` input. A merge
+# by anyone else starts the push workflows itself, so nothing is dispatched then.
 # Each of those workflows needs `workflow_dispatch:` in its `on:` block.
 
 on:
@@ -14,6 +15,10 @@ on:
         description: Workflow files to dispatch on the default branch after the merge, separated by spaces or newlines, for example build.yml.
         type: string
         required: true
+      paths:
+        description: Extended regex matched against the names of the PR's changed files. Dispatch only when one matches. Empty means always dispatch.
+        type: string
+        default: ""
 
 permissions:
   actions: write
@@ -44,6 +49,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           WORKFLOWS: ${{ inputs.dispatch }}
+          PATHS_REGEX: ${{ inputs.paths }}
         run: |
           state=""
           # 80 polls, 15 seconds apart: about 20 minutes.
@@ -65,7 +71,45 @@ jobs:
             exit 0
           fi
 
-          merge_sha=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // ""')
+          # A merge by anyone but GitHub Actions already started the push
+          # workflows. When in doubt, dispatch: a second run costs a little, a
+          # missed deploy costs more.
+          if ! merged_by=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergedBy --jq '.mergedBy.login // ""'); then
+            echo "::warning::Could not read who merged PR #$PR_NUMBER. Dispatching."
+            merged_by=""
+          fi
+          # gh prints the Actions bot as app/github-actions. The other two are
+          # the GraphQL and REST spellings of the same account.
+          case "$merged_by" in
+            "" | app/github-actions | github-actions | "github-actions[bot]") ;;
+            *)
+              echo "::notice::PR #$PR_NUMBER was merged by $merged_by, so the push already started the push workflows. Nothing to dispatch."
+              exit 0
+              ;;
+          esac
+
+          if [ -n "$PATHS_REGEX" ]; then
+            # Old names too, so moving a file out of a matched path still counts.
+            # GitHub lists at most 3000 files, so a list that long may be cut.
+            if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" \
+              --jq '.[] | .filename, (.previous_filename // empty)') ||
+              [ -z "$files" ] || [ "$(wc -l <<< "$files")" -ge 3000 ]; then
+              echo "::warning::Could not read all changed files of PR #$PR_NUMBER. Dispatching."
+            else
+              rc=0
+              grep -qE -e "$PATHS_REGEX" <<< "$files" || rc=$?
+              if [ "$rc" -eq 1 ]; then
+                echo "::notice::PR #$PR_NUMBER changed no file that matches the paths input. Nothing to dispatch."
+                exit 0
+              fi
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::grep could not use the paths input as an extended regex. Dispatching."
+              fi
+            fi
+          fi
+
+          # Only for the log line below, so a failure must not stop the dispatch.
+          merge_sha=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // ""') || merge_sha=""
           echo "PR #$PR_NUMBER merged as ${merge_sha:-unknown}. Dispatching on $BASE_REF."
           for wf in $WORKFLOWS; do
             if gh workflow run "$wf" --repo "$REPO" --ref "$BASE_REF"; then

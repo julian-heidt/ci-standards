@@ -6,8 +6,10 @@ name: ci
 
 on:
   pull_request:
-    # ready_for_review lets the automerge job act when a draft is marked ready.
+    # ready_for_review lets the auto-merge step in ai-review.yml act when a draft
+    # is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
+  # baseline runs on push only in a public repo. A private repo skips it.
   push:
     branches: [main]
   # Starts post-merge-dispatch when Julian approves. The other jobs skip it.
@@ -15,7 +17,7 @@ on:
     types: [submitted]
 
 permissions:
-  # write: the automerge job in ai-review.yml enables auto-merge.
+  # write: the review job in ai-review.yml enables auto-merge.
   contents: write
   pull-requests: write
   # write: post-merge-dispatch runs `gh workflow run`.
@@ -41,7 +43,7 @@ jobs:
     secrets: inherit
 
   # GitHub starts no workflows for a merge made with GITHUB_TOKEN, so after
-  # Julian approves, this waits for the merge and dispatches the repo's
+  # Julian approves, this waits for that merge and dispatches the repo's
   # push-on-main workflows. Each one needs `workflow_dispatch:`. Delete this
   # job and the pull_request_review trigger if the repo has no such workflow.
   # post-merge-dispatch:
@@ -49,3 +51,5 @@ jobs:
   #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@main
   #   with:
   #     dispatch: build.yml deploy.yml
+  #     # Optional: dispatch only when a changed file matches this extended regex.
+  #     paths: ^src/

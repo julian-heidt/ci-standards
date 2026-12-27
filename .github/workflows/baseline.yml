@@ -1,7 +1,8 @@
 name: baseline
 
 # Reusable workflow. Runs the same checks on every repo, and each language
-# check runs only when the repo has files of that type.
+# check runs only when the repo has files of that type. All checks are steps of
+# one job, because GitHub bills each job as at least one whole minute.
 
 on:
   workflow_call:
@@ -20,16 +21,20 @@ env:
   HADOLINT_SHA256: "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244"
   SHFMT_VERSION: "3.15.0"
   SHFMT_SHA256: "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41"
+  SHELLCHECK_VERSION: "0.12.0"
+  SHELLCHECK_SHA256: "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e"
   PSSCRIPTANALYZER_VERSION: "1.25.0"
   PRETTIER_VERSION: "3.10.3"
 
 jobs:
-  checks:
-    name: checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      powershell: ${{ steps.detect.outputs.powershell }}
+  # Branch protection requires this job as `baseline / gate`. Keep the name.
+  gate:
+    name: gate
+    # A private repo pays for minutes, so it does not check again on the push
+    # what already passed on the PR. Public repos run free and keep that run.
+    if: github.event_name != 'push' || !github.event.repository.private
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -117,6 +122,43 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      # Runs before the fixers and npm install change the working tree, so it
+      # sees only the files as committed.
+      - name: PSScriptAnalyzer
+        if: ${{ !cancelled() && steps.detect.outputs.powershell == 'true' }}
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Force -Scope CurrentUser
+          # Linux pwsh leaves out aliases that would hide native commands, so
+          # PSAvoidUsingCmdletAliases would miss ls, rm and the like. These are
+          # the ones it reports on Windows and not on Linux.
+          $windowsAliases = @{
+            ac = 'Add-Content'; cat = 'Get-Content'; clear = 'Clear-Host'; cnsn = 'Connect-PSSession'
+            compare = 'Compare-Object'; cp = 'Copy-Item'; cpp = 'Copy-ItemProperty'; diff = 'Compare-Object'
+            dnsn = 'Disconnect-PSSession'; gin = 'Get-ComputerInfo'; gsv = 'Get-Service'
+            kill = 'Stop-Process'; ls = 'Get-ChildItem'; man = 'help'; mount = 'New-PSDrive'
+            mv = 'Move-Item'; ogv = 'Out-GridView'; ps = 'Get-Process'; rm = 'Remove-Item'
+            rmdir = 'Remove-Item'; sasv = 'Start-Service'; shcm = 'Show-Command'; sleep = 'Start-Sleep'
+            sort = 'Sort-Object'; spsv = 'Stop-Service'; start = 'Start-Process'; stz = 'Set-TimeZone'
+            tee = 'Tee-Object'; write = 'Write-Output'
+          }
+          foreach ($name in $windowsAliases.Keys) {
+            if (-not (Test-Path "Alias:$name")) {
+              Set-Alias -Name $name -Value $windowsAliases[$name] -Scope Global
+            }
+          }
+          # A repo-level PSScriptAnalyzerSettings.psd1 replaces this default.
+          if (Test-Path PSScriptAnalyzerSettings.psd1) {
+            $settings = (Resolve-Path PSScriptAnalyzerSettings.psd1).Path
+          } else {
+            $settings = @{ Severity = @('Error', 'Warning'); ExcludeRules = @('PSAvoidUsingWriteHost') }
+          }
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings $settings
+          if ($results) {
+            $results | Format-Table -AutoSize -Wrap RuleName, Severity, ScriptName, Line, Message | Out-String -Width 200
+            exit 1
+          }
+
       - name: Whitespace, end of file, large files, conflict markers
         if: ${{ !cancelled() }}
         run: |
@@ -155,9 +197,13 @@ jobs:
         run: |
           rc=0
           lists="$RUNNER_TEMP/lists"
-          if ! command -v shellcheck > /dev/null; then
-            sudo apt-get install -y --no-install-recommends shellcheck > /dev/null
-          fi
+          # Pinned, because the shellcheck on the runner image lags behind.
+          base="https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.tgz" "$base/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
+          echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/shellcheck.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/shellcheck.tgz" -C "$RUNNER_TEMP/bin" --strip-components=1 \
+            "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          shellcheck --version
           curl -fsSL -o "$RUNNER_TEMP/bin/shfmt" \
             "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
           echo "$SHFMT_SHA256  $RUNNER_TEMP/bin/shfmt" | sha256sum -c -
@@ -233,45 +279,3 @@ jobs:
             echo "::endgroup::"
           done < "$RUNNER_TEMP/lists/compose.txt"
           exit "$rc"
-
-  powershell:
-    name: powershell
-    needs: checks
-    if: ${{ needs.checks.outputs.powershell == 'true' }}
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          Install-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Force -Scope CurrentUser
-          # A repo-level PSScriptAnalyzerSettings.psd1 replaces this default.
-          if (Test-Path PSScriptAnalyzerSettings.psd1) {
-            $settings = (Resolve-Path PSScriptAnalyzerSettings.psd1).Path
-          } else {
-            $settings = @{ Severity = @('Error', 'Warning'); ExcludeRules = @('PSAvoidUsingWriteHost') }
-          }
-          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings $settings
-          if ($results) {
-            $results | Format-Table -AutoSize -Wrap RuleName, Severity, ScriptName, Line, Message | Out-String -Width 200
-            exit 1
-          }
-
-  gate:
-    name: gate
-    needs: [checks, powershell]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require every check to pass or be skipped
-        env:
-          CHECKS: ${{ needs.checks.result }}
-          POWERSHELL: ${{ needs.powershell.result }}
-        run: |
-          echo "checks=$CHECKS powershell=$POWERSHELL"
-          [ "$CHECKS" = success ] && { [ "$POWERSHELL" = success ] || [ "$POWERSHELL" = skipped ]; }
