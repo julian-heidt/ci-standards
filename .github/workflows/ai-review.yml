@@ -110,6 +110,9 @@ jobs:
             const RECHECK_TO = 0.75;
             // Not reviewed, and the only files that do not fail the check for it.
             const SKIP_FILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum|flake\.lock)$|\.min\.(js|css)$/;
+            // Skipped the same way, but only when git sees binary content: a text file
+            // with one of these names is reviewed.
+            const ASSET_FILES = /\.(png|jpe?g|gif|webp|avif|ico|icns|bmp|tiff?|heic|heif|woff2?|ttf|otf|eot)$/i;
 
             const DEFAULT_RULES = `
             - No credentials, tokens, private keys, or personal data added to the repo.
@@ -294,6 +297,7 @@ jobs:
                 const patch = git(...diff, ...range, '--', ...f.paths);
                 // Git shows no content for a binary file. A deleted one is fully described.
                 if (!patch || (f.status !== 'removed' && /^Binary files .* differ$/m.test(patch))) {
+                  if (ASSET_FILES.test(f.name)) { skipped.push(f.name); continue; }
                   unreviewed.push(`\`${f.name}\`: binary file, no text diff`);
                 }
                 chunks.push({ name: f.name, patch });
@@ -470,7 +474,7 @@ jobs:
             const lines = [
               `**AI review: ${title}**`,
               '',
-              `Comment only, not an approval. Model \`${servedBy}\` on the OpenRouter Decisions API, commit \`${sha7}\`.${DRY_RUN ? ' Dry run, the model was not called.' : ''}`,
+              `Comment only, not an approval. Model \`${servedBy}\` on the OpenRouter Decisions API, commit \`${sha7}\`.${DRY_RUN ? ' Dry run, the model was not called.' : chunks.length ? '' : ' There was no diff to review, so the model was not called.'}`,
               '',
               `Each question asks whether there is a problem, so a high probability is bad. P of 0.7 or more fails this check, 0.4 to 0.7 is marked unsure, and anything lower passes. A score from 0.65 to 0.75 is asked twice more and the median decides.${rounds.length > 1 ? ` The change was too big for one request, so it was reviewed in ${rounds.length} rounds and each row shows the worst round.` : ''}`,
               '',
@@ -487,11 +491,15 @@ jobs:
             for (const r of highRules) lines.push(`- ${r.p.toFixed(2)}: ${r.rule}`);
             if (!highRules.length) lines.push('- None.');
             lines.push('', `**Files seen** (${rounds.length} round${rounds.length === 1 ? '' : 's'}, ${files.length} file${files.length === 1 ? '' : 's'} in the PR):`, '');
-            // A comment holds 65,536 characters, so a very large PR gets counts.
-            rounds.forEach((round, i) => lines.push(`- Round ${i + 1}: ${files.length > 300 ? `${round.files.length} files` : round.files.map((f) => `\`${f}\``).join(', ') || '(no files)'}`));
-            lines.push('', `Lock and minified files, never reviewed: ${skipped.map((f) => `\`${f}\``).join(', ') || 'none in this PR'}.`, '');
+            // A comment holds 65,536 characters, so a long list of names ends with a
+            // count, and a very large PR gets counts per round.
+            const names = (list) => list.slice(0, 200).map((f) => `\`${f}\``).join(', ')
+              + (list.length > 200 ? ` and ${list.length - 200} more` : '');
+            rounds.forEach((round, i) => lines.push(`- Round ${i + 1}: ${files.length > 300 ? `${round.files.length} files` : names(round.files) || '(no files)'}`));
+            lines.push('', `Lock, minified, image and font files, never reviewed: ${names(skipped) || 'none in this PR'}.`, '');
             if (unreviewed.length) {
-              lines.push('**Not everything was reviewed, so this check fails:**', '', ...unreviewed.map((n) => `- ${n}`));
+              lines.push('**Not everything was reviewed, so this check fails:**', '', ...unreviewed.slice(0, 200).map((n) => `- ${n}`));
+              if (unreviewed.length > 200) lines.push(`- And ${unreviewed.length - 200} more.`);
             } else {
               lines.push('Everything else in the change was reviewed.');
             }
