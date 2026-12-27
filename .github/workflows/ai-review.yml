@@ -6,8 +6,10 @@ name: ai-review
 # answers as one comment that later runs update in place, and fails the check
 # when any answer is a likely problem. It never approves or requests changes.
 # CI results and merge state come from the GitHub API, not from the model.
-# A separate job assigns julian-heidt to PRs written by anyone else, and
-# another enables auto-merge on every PR.
+# Before the review, the same job assigns julian-heidt to PRs written by anyone
+# else and enables auto-merge on every PR. One job, because GitHub bills each
+# job as at least one whole minute. The job holds a write token, so it must
+# never check out or run code from the pull request.
 
 on:
   workflow_call:
@@ -33,19 +35,25 @@ env:
   AI_REVIEW_MODEL: typesafe/jev-1.14
 
 jobs:
-  # Julian gets many work review requests, so a PR he did not write gets him as
-  # assignee instead. The review job below does not depend on this one.
-  assign:
-    name: assign
+  review:
+    name: review
     if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
+    runs-on: ubuntu-slim
+    # 5 for the review and 2 for each step before it.
+    timeout-minutes: 9
     permissions:
+      # write: the auto-merge step.
+      contents: write
       pull-requests: write
+      checks: read
+      statuses: read
     steps:
+      # Julian gets many work review requests, so a PR he did not write gets him
+      # as assignee instead.
       - name: Assign julian-heidt
         # Fork PRs get a read-only token, so a failure here only warns.
         continue-on-error: true
+        timeout-minutes: 2
         if: >-
           ${{ github.event.pull_request.user.login != 'julian-heidt'
           && !contains(github.event.pull_request.assignees.*.login, 'julian-heidt') }}
@@ -55,22 +63,14 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh pr edit "$PR_NUMBER" --repo "$REPO" --add-assignee julian-heidt
 
-  # Every PR gets auto-merge enabled. This is not a merge: branch protection
-  # still needs Julian's approval and the required checks before GitHub merges.
-  # The review job below does not depend on this one, and this job never fails.
-  automerge:
-    name: automerge
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
+      # Every PR gets auto-merge enabled. This is not a merge: branch protection
+      # still needs Julian's approval and the required checks before GitHub
+      # merges.
       - name: Enable auto-merge
         # Fork PRs get a read-only token, and the repo may not allow auto-merge.
-        # Both only warn, so this job can never fail the required review check.
+        # Both only warn, so this step can never fail the required review check.
         continue-on-error: true
+        timeout-minutes: 2
         # Drafts cannot have auto-merge. A PR that already has it is left alone.
         if: >-
           ${{ !github.event.pull_request.draft
@@ -83,18 +83,9 @@ jobs:
             echo "::warning::Could not enable auto-merge on $PR_URL. Allow auto-merge in the repo settings (scripts/setup-repo.py does this), or enable it by hand."
           fi
 
-  review:
-    name: review
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: write
-      checks: read
-      statuses: read
-    steps:
       - name: Review the pull request
+        # The review does not depend on the two steps above.
+        if: ${{ !cancelled() }}
         uses: actions/github-script@v9
         env:
           OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
