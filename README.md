@@ -54,7 +54,7 @@ Six questions decide the result, and each asks whether there is a problem: obvio
 
 - P(problem) of 0.7 or more on any of the six fails the check. From 0.4 up to 0.7 the check passes and the row is marked unsure. Below 0.4 it passes.
 - A score from 0.65 to 0.75 is asked twice more, and the median of the three decides. The comment shows all three.
-- The comment is a table with each question, its answer, its probability and its result, then the rules that scored 0.4 or more, the files in each round (only counts above 300 files) and anything that was not reviewed.
+- The comment is a table with each question, its answer, its probability and its result, then what was not reviewed, the rules that scored 0.4 or more and the files in each round (only counts above 300 files).
 - CI results and merge state come from the GitHub API and are listed separately in the comment. The model is not asked about them.
 - It is a comment only. It never approves or requests changes. Julian's approval is the gate.
 - `REVIEW.md` is read from the base branch, so a PR cannot loosen its own review. The default rules are in the workflow. A rule is a list item, with any indented lines under it.

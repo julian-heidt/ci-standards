@@ -307,14 +307,16 @@ jobs:
                 // Git shows no content for a binary file, and only a hash for a
                 // submodule or a Git LFS file.
                 let binary = !patch || /^Binary files .* differ$/m.test(patch);
+                const submodule = /^(index \S+|new file mode|new mode) 160000$/m.test(patch);
                 // Git says that when either side is binary. Text that replaced a binary
                 // file is shown whole, as a diff from the empty tree.
-                if (binary && f.status !== 'removed' && !git('cat-file', 'blob', `${pr.head.sha}:${f.name}`).slice(0, 8000).includes('\0')) {
+                if (binary && !submodule && f.status !== 'removed' && !git('cat-file', 'blob', `${pr.head.sha}:${f.name}`).slice(0, 8000).includes('\0')) {
                   patch = git(...diff, '4b825dc642cb6eb9a060e54bf8d69288fbee4904', pr.head.sha, '--', f.name);
                   binary = false;
                 }
-                const lfs = /^[ +]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m.test(patch) && /^\+oid sha256:/m.test(patch);
-                const submodule = /^(index \S+|new file mode|new mode) 160000$/m.test(patch);
+                // A pointer and nothing else, so text added beside one is still reviewed.
+                const lfs = /^[ +]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m.test(patch) && /^\+oid sha256:/m.test(patch)
+                  && !/^\+(?!\+\+ "?b\/|version https:|oid sha256:[0-9a-f]{64}$|size \d+$)/m.test(patch);
                 if ((binary || lfs) && f.paths.every((p) => ASSET_FILES.test(p))) { skipped.push(f.name); continue; }
                 // A deletion is fully described by its patch.
                 if (f.status !== 'removed' && (binary || lfs || submodule)) {
@@ -328,6 +330,7 @@ jobs:
             }
             // The log holds every name. JSON keeps a newline in a name from starting a
             // workflow command.
+            core.info(`Changed files: ${JSON.stringify(files.map((f) => f.name))}`);
             core.info(`Never reviewed: ${JSON.stringify(skipped)}`);
             core.info(`Could not be reviewed: ${JSON.stringify(unreviewed)}`);
 
@@ -516,13 +519,12 @@ jobs:
             // goes first, so a cut comment keeps it.
             const names = (list) => list.slice(0, 200).map((f) => `\`${f}\``).join(', ')
               + (list.length > 200 ? ` and ${list.length - 200} more (all names are in the job log)` : '');
-            lines.push('', `Lock, minified, image and font files, never reviewed: ${names(skipped) || 'none in this PR'}.`, '');
             if (unreviewed.length) {
-              lines.push('**Not everything was reviewed, so this check fails:**', '', ...unreviewed.slice(0, 200).map((n) => `- ${n}`));
+              lines.push('', '**Not everything was reviewed, so this check fails:**', '', ...unreviewed.slice(0, 200).map((n) => `- ${n}`));
               if (unreviewed.length > 200) lines.push(`- And ${unreviewed.length - 200} more, listed in the job log.`);
-            } else {
-              lines.push('Everything else in the change was reviewed.');
             }
+            lines.push('', `Lock, minified, image and font files, never reviewed: ${names(skipped) || 'none in this PR'}.`);
+            if (!unreviewed.length) lines.push('', 'Everything else in the change was reviewed.');
             lines.push('', '**Rules scored 0.4 or more** (one question per rule, for information only):', '');
             for (const r of highRules) lines.push(`- ${r.p.toFixed(2)}: ${r.rule.slice(0, 300)}`);
             if (!highRules.length) lines.push('- None.');
