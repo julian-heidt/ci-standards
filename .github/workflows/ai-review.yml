@@ -1,10 +1,11 @@
 name: ai-review
 
-# Reusable workflow for pull requests. It sends the diff, the PR text and the
-# review rules to Jev, TypeSafe's decision model, on the OpenRouter Decisions
+# Reusable workflow for pull requests. It sends the whole diff, the PR text and
+# the review rules to Jev, TypeSafe's decision model, on the OpenRouter Decisions
 # API. Jev answers yes/no questions with a probability. The workflow posts the
 # answers as one comment that later runs update in place, and fails the check
-# when any answer is a likely problem. It never approves or requests changes.
+# when an answer is a likely problem or part of the change was not reviewed. It
+# never approves or requests changes.
 # CI results and merge state come from the GitHub API, not from the model.
 # Before the review, the same job assigns julian-heidt to PRs written by anyone
 # else and enables auto-merge on every PR. One job, because GitHub bills each
@@ -88,6 +89,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/github-script@v9
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
           DRY_RUN: ${{ inputs.dry-run }}
         with:
@@ -96,15 +98,21 @@ jobs:
             const MODEL = process.env.AI_REVIEW_MODEL;
             const DRY_RUN = process.env.DRY_RUN === 'true';
             const ENDPOINT = 'https://openrouter.ai/api/v1/decisions';
-            // Jev's default mode takes about 32,000 bytes of text. Longer requests
-            // run in a slower, less accurate long-context mode, so stay under it.
-            const MAX_REQUEST_BYTES = 30000;
-            const MAX_REQUESTS = 6;
-            const MAX_RULES_CHARS = 6000;
-            const MAX_BODY_CHARS = 1500;
+            // The whole change goes in one request, in Jev's long-context mode: 262k
+            // tokens, about 900,000 bytes of code. Denser text holds fewer bytes, so a
+            // request the API rejects as too long is repacked into smaller rounds.
+            const MAX_REQUEST_BYTES = 900000;
             const FAIL_AT = 0.7;
             const UNSURE_AT = 0.4;
+            // Identical requests move by about 0.03, so a score this close to FAIL_AT
+            // is asked twice more and the median decides.
+            const RECHECK_FROM = 0.65;
+            const RECHECK_TO = 0.75;
+            // Not reviewed, and the only files that do not fail the check for it.
             const SKIP_FILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum|flake\.lock)$|\.min\.(js|css)$/;
+            // Skipped the same way, but only when git sees binary content: a text file
+            // with one of these names is reviewed.
+            const ASSET_FILES = /\.(png|jpe?g|gif|webp|avif|ico|icns|bmp|tiff?|heic|heif|woff2?|ttf|otf|eot)$/i;
 
             const DEFAULT_RULES = `
             - No credentials, tokens, private keys, or personal data added to the repo.
@@ -149,7 +157,7 @@ jobs:
                 criteria: { true: 'A change has nothing to do with the stated purpose.', false: 'Every change fits the stated purpose.' },
               },
             };
-            const QUESTION_IDS = Object.keys(QUESTIONS);
+            const GATE_IDS = Object.keys(QUESTIONS);
             const LABELS = {
               obvious_bug: 'Obvious bug',
               breaks_rule: 'Breaks a review rule',
@@ -164,7 +172,11 @@ jobs:
             const issue_number = pr.number;
             const sha7 = pr.head.sha.slice(0, 7);
 
-            async function upsertComment(body) {
+            async function upsertComment(text) {
+              // GitHub rejects a comment over 65,536 characters.
+              const body = text.length > 65000
+                ? `${text.slice(0, 64000).toWellFormed()}\n\n(Cut to fit a comment. The job log has the file names.)\n\n${MARKER}`
+                : text;
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner, repo, issue_number, per_page: 100,
               });
@@ -221,62 +233,171 @@ jobs:
             let repoRules = '';
             try {
               const f = await github.rest.repos.getContent({ owner, repo, path: 'REVIEW.md', ref: pr.base.sha });
-              repoRules = Buffer.from(f.data.content, 'base64').toString('utf8').slice(0, MAX_RULES_CHARS);
+              // Over 1 MB the API returns no content, which would drop the repo rules.
+              if (f.data.encoding === 'none') {
+                await fail('REVIEW.md is too large to read.', 'It is not cut to fit. Shorten it.');
+                return;
+              }
+              repoRules = Buffer.from(f.data.content, 'base64').toString('utf8');
             } catch (e) {
               if (e.status !== 404) throw e;
             }
             const rules = repoRules ? `${DEFAULT_RULES}\n\nRepo rules from REVIEW.md:\n${repoRules}` : DEFAULT_RULES;
 
-            // Split the diff per file into requests that fit the size limit.
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner, repo, pull_number: issue_number, per_page: 100,
+            // One informational question per rule, so the comment can say which rule
+            // scored high. A rule is a list item with its indented lines.
+            const ruleTexts = rules.split('\n').reduce((list, line) => {
+              const item = line.match(/^(?:[-*+]|\d+[.)])\s+(.*)/);
+              if (item) list.push(item[1]);
+              else if (/^\s+\S/.test(line) && list.length) list[list.length - 1] += ` ${line.trim()}`;
+              return list;
+            }, []);
+            const questions = { ...QUESTIONS };
+            ruleTexts.forEach((rule, i) => {
+              questions[`rule_${i}`] = {
+                type: 'noul',
+                instructions: `Does the diff break this review rule: ${rule}`,
+                criteria: { true: 'An added or changed line violates this rule.', false: 'The diff follows this rule.' },
+              };
             });
+
+            // The diff comes from git, because the API omits large patches and refuses
+            // big diffs. A bare repository holds the two commits, so nothing from the
+            // PR is checked out or run.
+            const { execFileSync } = require('child_process');
+            const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString('base64');
+            core.setSecret(auth);
+            const git = (...args) => execFileSync(
+              'git',
+              [`--git-dir=${process.env.RUNNER_TEMP}/review.git`, '--literal-pathspecs', '-c', 'core.quotePath=false', ...args],
+              {
+                encoding: 'utf8',
+                maxBuffer: 512 * 1024 * 1024,
+                env: {
+                  ...process.env,
+                  GIT_CONFIG_COUNT: '1',
+                  GIT_CONFIG_KEY_0: `http.${process.env.GITHUB_SERVER_URL}/.extraheader`,
+                  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`,
+                },
+              },
+            );
+
+            const files = [];
+            const chunks = [];
+            const skipped = [];
+            const unreviewed = [];
+            try {
+              const compare = await github.rest.repos.compareCommitsWithBasehead({
+                owner, repo, basehead: `${pr.base.sha}...${pr.head.sha}`, per_page: 1,
+              });
+              const range = [compare.data.merge_base_commit.sha, pr.head.sha];
+              git('init', '--bare', '--quiet');
+              git('fetch', '--quiet', '--no-tags', '--depth=1', `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}.git`, ...range);
+              const diff = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+              const fields = git(...diff, '--name-status', '-z', ...range).split('\0');
+              for (let i = 0; fields[i];) {
+                const code = fields[i++];
+                const paths = fields.slice(i, (i += code.startsWith('R') ? 2 : 1));
+                const status = { A: 'added', D: 'removed', R: 'renamed' }[code[0]] || 'modified';
+                files.push({ name: paths[paths.length - 1], paths, status });
+              }
+              for (const f of files) {
+                if (f.paths.every((p) => SKIP_FILES.test(p))) { skipped.push(f.name); continue; }
+                let patch = git(...diff, ...range, '--', ...f.paths);
+                // Git shows no content for a binary file, and only a hash for a
+                // submodule or a Git LFS file.
+                let binary = !patch || /^Binary files .* differ$/m.test(patch);
+                const submodule = /^(index \S+|new file mode|new mode) 160000$/m.test(patch);
+                // Git says that when either side is binary. Text that replaced a binary
+                // file is shown whole, as a diff from the empty tree.
+                if (binary && !submodule && f.status !== 'removed' && !git('cat-file', 'blob', `${pr.head.sha}:${f.name}`).slice(0, 8000).includes('\0')) {
+                  patch = git(...diff, '4b825dc642cb6eb9a060e54bf8d69288fbee4904', pr.head.sha, '--', f.name);
+                  binary = false;
+                }
+                // A pointer and nothing else, so text added beside one is still reviewed.
+                const lfs = /^[ +]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m.test(patch) && /^\+oid sha256:/m.test(patch)
+                  && !/^\+(?!\+\+ "?b\/|version https:|oid sha256:[0-9a-f]{64}$|size \d+$)/m.test(patch);
+                if ((binary || lfs) && f.paths.every((p) => ASSET_FILES.test(p))) { skipped.push(f.name); continue; }
+                // A deletion is fully described by its patch.
+                if (f.status !== 'removed' && (binary || lfs || submodule)) {
+                  unreviewed.push(`\`${f.name}\`: ${binary ? 'binary file, no text diff' : `${lfs ? 'Git LFS file' : 'submodule'}, only a hash is in the diff`}`);
+                }
+                chunks.push({ name: f.name, patch });
+              }
+            } catch (e) {
+              await fail('Could not read the diff.', e.message.slice(0, 500));
+              return;
+            }
+            // The log holds every name. JSON keeps a newline in a name from starting a
+            // workflow command.
+            core.info(`Changed files: ${JSON.stringify(files.map((f) => f.name))}`);
+            core.info(`Never reviewed: ${JSON.stringify(skipped)}`);
+            core.info(`Could not be reviewed: ${JSON.stringify(unreviewed)}`);
+
             const baseState = {
-              pull_request: { number: issue_number, title: pr.title, description: (pr.body || '(empty)').slice(0, MAX_BODY_CHARS) },
+              pull_request: { number: issue_number, title: pr.title, description: pr.body || '(empty)' },
               review_rules: rules,
-              all_changed_files: files.map((f) => `${f.filename} (${f.status})`),
+              all_changed_files: files.map((f) => `${f.name} (${f.status})`),
               diff: '',
             };
             const jlen = (s) => Buffer.byteLength(JSON.stringify(s));
-            const capacity = MAX_REQUEST_BYTES - jlen({ model: MODEL, state: baseState, questions: QUESTIONS }) - 200;
-            if (capacity < 2000) {
-              await fail('The review rules and PR text are too large to leave room for a diff.', 'Shorten REVIEW.md or the PR description.');
-              return;
+            const overhead = jlen({ model: MODEL, state: baseState, questions });
+
+            // A test and the code it tests share a name, so they are packed together.
+            const stem = (name) => name.split('/').pop().replace(/\.[^.]*$/, '')
+              .replace(/^tests?[_-]|[_.-](tests?|spec)$/gi, '').replace(/(?<=[a-z0-9])Tests?$/, '').toLowerCase();
+
+            // Rounds are filled with whole groups. A group too big for one round goes
+            // file by file, and a file too big for one is cut between lines (or inside a
+            // line over 4,000 characters). Nothing is dropped.
+            function pack(capacity) {
+              const groups = new Map();
+              for (const c of chunks) groups.set(stem(c.name), [...(groups.get(stem(c.name)) || []), c]);
+              const units = [];
+              for (const group of groups.values()) {
+                const text = group.map((c) => c.patch).join('');
+                if (jlen(text) <= capacity) { units.push({ names: group.map((c) => c.name), text }); continue; }
+                for (const c of group) {
+                  let piece = '';
+                  let size = 0;
+                  for (const line of c.patch.match(/[^\n]{1,4000}\n?|\n/gu) || []) {
+                    if (piece && size + jlen(line) > capacity) {
+                      units.push({ names: [c.name], text: piece });
+                      piece = `diff of ${c.name}, continued\n`;
+                      size = jlen(piece);
+                    }
+                    piece += line;
+                    size += jlen(line) - 2;
+                  }
+                  units.push({ names: [c.name], text: piece });
+                }
+              }
+              const rounds = [];
+              for (const u of units) {
+                let round = rounds[rounds.length - 1];
+                if (!round || round.size + jlen(u.text) > capacity) rounds.push((round = { files: [], diff: '', size: 0 }));
+                round.files.push(...u.names);
+                round.diff += u.text;
+                round.size += jlen(u.text);
+              }
+              return rounds;
             }
 
-            const notes = [];
-            const batches = [{ files: [], diff: '' }];
-            for (const f of files) {
-              if (SKIP_FILES.test(f.filename)) { notes.push(`${f.filename}: skipped, generated or lock file`); continue; }
-              if (!f.patch) { notes.push(`${f.filename}: no text diff available`); continue; }
-              let chunk = `### ${f.filename} (${f.status}, +${f.additions} -${f.deletions})\n${f.patch}\n\n`;
-              if (jlen(chunk) > capacity) {
-                while (jlen(chunk) > capacity) chunk = chunk.slice(0, Math.floor(chunk.length * 0.9));
-                notes.push(`${f.filename}: cut to ${chunk.length} characters to fit one request`);
-              }
-              let batch = batches[batches.length - 1];
-              if (jlen(batch.diff + chunk) > capacity) {
-                if (batches.length >= MAX_REQUESTS) { notes.push(`${f.filename}: left out, request limit of ${MAX_REQUESTS} reached`); continue; }
-                batch = { files: [], diff: '' };
-                batches.push(batch);
-              }
-              batch.diff += chunk;
-              batch.files.push(f.filename);
-            }
-            const used = batches.filter((b) => b.files.length);
-            const truncated = notes.some((n) => /cut to|left out/.test(n));
-            core.info(`Requests: ${used.length}, files: ${files.length}, model ${MODEL}`);
-
-            async function ask(batch) {
+            let cost = 0;
+            async function ask(round) {
               // The OpenRouter workspace guardrail answers HTTP 403 to requests with IP addresses
               // (and may do so for emails), so redact them from every text sent: diff, PR text, rules.
               // Cutting text by length can split an emoji in two, and the API rejects that half
               // as invalid Unicode (HTTP 400), so repair every string as it is serialised.
-              const request = { model: MODEL, state: { ...baseState, diff: batch.diff }, questions: QUESTIONS };
-              const body = JSON.stringify(request, (_, v) => (typeof v === 'string' ? v.toWellFormed() : v))
+              // Each string is redacted before serialising: on the finished JSON, an email
+              // at the start of an added line swallows the \n escape and breaks the body.
+              // An email's length is bounded: unbounded, a long run of letters takes minutes.
+              const clean = (text) => text.toWellFormed()
                 .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '<ip>')
                 .replace(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![\w:])/gi, '<ip>')
-                .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>');
+                .replace(/\w[\w.+-]{0,63}@[\w-]+(?:\.[\w-]+)+/g, '<email>');
+              const request = { model: MODEL, state: { ...baseState, diff: round.diff }, questions };
+              const body = JSON.stringify(request, (_, v) => (typeof v === 'string' ? clean(v) : v));
               let res;
               for (let attempt = 0; attempt < 2; attempt++) {
                 try {
@@ -286,6 +407,7 @@ jobs:
                       Authorization: `Bearer ${key}`,
                       'Content-Type': 'application/json',
                       'X-Title': 'ci-standards ai-review',
+                      'TypeSafe-Danger-Zone-Long-Context': 'true',
                     },
                     body,
                     signal: AbortSignal.timeout(60000),
@@ -304,71 +426,110 @@ jobs:
                   const filter = (msg.match(/\[([^\]]+)\]/) || [, 'unknown'])[1];
                   throw new Error(`OpenRouter blocked the request with a content filter (${filter}) in the workspace guardrail.`);
                 }
-                throw new Error(`OpenRouter returned HTTP ${res.status}. ${msg}`);
+                const error = new Error(`OpenRouter returned HTTP ${res.status}. ${msg}`);
+                error.tooLong = msg.includes('max_tokens_exceeded');
+                throw error;
               }
-              for (const id of QUESTION_IDS) {
+              cost += (payload.usage && payload.usage.cost) || 0;
+              for (const id of Object.keys(questions)) {
                 const a = payload.answers && payload.answers[id];
                 if (!a || typeof a.noul !== 'number') throw new Error(`The answer for ${id} is missing or not a probability.`);
               }
               return payload;
             }
 
-            const results = [];
-            if (DRY_RUN) {
-              for (const b of used) results.push({ answers: Object.fromEntries(QUESTION_IDS.map((id) => [id, { noul: 0 }])), usage: {}, model: MODEL });
-            } else {
+            // A gate score close to the threshold is asked twice more; the median decides.
+            async function decide(round) {
+              const answer = await ask(round);
+              const close = GATE_IDS.filter((id) => answer.answers[id].noul >= RECHECK_FROM && answer.answers[id].noul <= RECHECK_TO);
+              if (close.length) {
+                const all = [answer, await ask(round), await ask(round)];
+                answer.truncated = all.some((r) => r.truncated);
+                for (const id of close) {
+                  const seen = all.map((r) => r.answers[id].noul);
+                  answer.answers[id] = { noul: [...seen].sort((a, b) => a - b)[1], seen };
+                }
+              }
+              return answer;
+            }
+
+            const stub = () => ({ answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { noul: 0 }])), model: MODEL });
+            let rounds;
+            let results;
+            for (let capacity = MAX_REQUEST_BYTES - overhead; ; capacity = Math.floor(capacity * 0.7)) {
+              if (capacity < 20000) {
+                await fail('The PR description, REVIEW.md and file list leave no room for the diff.', 'None of them is cut to fit. Shorten them or split the PR.');
+                return;
+              }
+              rounds = pack(capacity);
+              core.info(`Rounds: ${rounds.length}, files: ${files.length}, model ${MODEL}`);
               try {
-                for (const b of used) results.push(await ask(b));
+                results = [];
+                for (const round of rounds) results.push(DRY_RUN ? stub() : await decide(round));
+                break;
               } catch (e) {
+                if (e.tooLong) continue;
                 await fail(e.message, `Model: \`${MODEL}\`. Re-run the job.`);
                 return;
               }
             }
+            // Only skipped files changed, so there was nothing to ask about.
             if (!results.length) {
-              results.push({ answers: Object.fromEntries(QUESTION_IDS.map((id) => [id, { noul: 0 }])), usage: {}, model: MODEL });
-              used.push({ files: [], diff: '' });
+              results.push(stub());
+              rounds.push({ files: [] });
             }
 
-            // Worst answer per question across requests.
-            const worst = QUESTION_IDS.map((id) => {
-              let p = -1, at = 0;
-              results.forEach((r, i) => { if (r.answers[id].noul > p) { p = r.answers[id].noul; at = i; } });
-              return { id, p, at };
+            // Worst answer per question across rounds.
+            const worstOf = (id) => results.reduce(
+              (w, r, at) => (r.answers[id].noul > w.p ? { id, p: r.answers[id].noul, at, seen: r.answers[id].seen } : w),
+              { p: -1 },
+            );
+            const worst = GATE_IDS.map(worstOf);
+            const highRules = ruleTexts
+              .map((rule, i) => ({ rule, p: worstOf(`rule_${i}`).p }))
+              .filter((r) => r.p >= UNSURE_AT)
+              .sort((a, b) => b.p - a.p);
+            results.forEach((r, i) => {
+              if (r.truncated) unreviewed.push(`Round ${i + 1}: the model reported that it read only part of the input.`);
             });
             const status = (p) => (p >= FAIL_AT ? 'fail' : p >= UNSURE_AT ? 'unsure' : 'pass');
             const failing = worst.filter((w) => status(w.p) === 'fail');
             const unsure = worst.filter((w) => status(w.p) === 'unsure');
-            const title = failing.length ? 'fail' : unsure.length ? 'pass, with unsure answers' : 'pass';
+            const title = failing.length || unreviewed.length ? 'fail' : unsure.length ? 'pass, with unsure answers' : 'pass';
             const servedBy = results[0].model || MODEL;
-            const truncatedByProvider = results.some((r) => r.truncated);
-            const cost = results.reduce((sum, r) => sum + ((r.usage && r.usage.cost) || 0), 0);
 
             const lines = [
               `**AI review: ${title}**`,
               '',
-              `Comment only, not an approval. Model \`${servedBy}\` on the OpenRouter Decisions API, commit \`${sha7}\`.${DRY_RUN ? ' Dry run, the model was not called.' : ''}`,
+              `Comment only, not an approval. Model \`${servedBy}\` on the OpenRouter Decisions API, commit \`${sha7}\`.${DRY_RUN ? ' Dry run, the model was not called.' : chunks.length ? '' : ' There was no diff to review, so the model was not called.'}`,
               '',
-              `Each question asks whether there is a problem, so a high probability is bad. P of 0.7 or more fails this check, 0.4 to 0.7 is marked unsure, and anything lower passes.${used.length > 1 ? ' With several requests, each row shows the worst answer.' : ''}`,
+              `Each question asks whether there is a problem, so a high probability is bad. P of 0.7 or more fails this check, 0.4 to 0.7 is marked unsure, and anything lower passes. A score from 0.65 to 0.75 is asked twice more and the median decides.${rounds.length > 1 ? ` The change was too big for one request, so it was reviewed in ${rounds.length} rounds and each row shows the worst round.` : ''}`,
               '',
               '| Question | Answer | P(problem) | Result |',
               '| --- | --- | --- | --- |',
             ];
             for (const w of worst) {
               const s = status(w.p);
-              const where = used.length > 1 ? ` (request ${w.at + 1})` : '';
-              lines.push(`| ${LABELS[w.id]} | ${w.p >= 0.5 ? 'yes' : 'no'} | ${w.p.toFixed(2)}${where} | ${s} |`);
+              const median = w.seen ? `, median of ${w.seen.map((p) => p.toFixed(2)).join(', ')}` : '';
+              const where = rounds.length > 1 ? ` (round ${w.at + 1})` : '';
+              lines.push(`| ${LABELS[w.id]} | ${w.p >= 0.5 ? 'yes' : 'no'} | ${w.p.toFixed(2)}${median}${where} | ${s} |`);
             }
-            lines.push('', `**Files seen** (${used.length} request${used.length === 1 ? '' : 's'}, ${files.length} file${files.length === 1 ? '' : 's'} in the PR):`, '');
-            used.forEach((b, i) => lines.push(`- Request ${i + 1}: ${b.files.length ? b.files.map((f) => `\`${f}\``).join(', ') : '(no files)'}`));
-            if (truncated || truncatedByProvider) {
-              lines.push('', '**Something was truncated, so this review did not see all of the diff.**', '');
-              for (const n of notes.filter((n) => /cut to|left out/.test(n))) lines.push(`- ${n}`);
-              if (truncatedByProvider) lines.push('- The model reported that it read only a prefix of the input.');
-            } else {
-              lines.push('', 'Nothing was truncated.');
+            // A comment holds 65,536 characters, so a long list of names ends with a
+            // count, and a very large PR gets counts per round. What was not reviewed
+            // goes first, so a cut comment keeps it.
+            const names = (list) => list.slice(0, 200).map((f) => `\`${f}\``).join(', ')
+              + (list.length > 200 ? ` and ${list.length - 200} more (all names are in the job log)` : '');
+            if (unreviewed.length) {
+              lines.push('', '**Not everything was reviewed, so this check fails:**', '', ...unreviewed.slice(0, 200).map((n) => `- ${n}`));
+              if (unreviewed.length > 200) lines.push(`- And ${unreviewed.length - 200} more, listed in the job log.`);
             }
-            const other = notes.filter((n) => !/cut to|left out/.test(n));
-            if (other.length) lines.push('', `Not reviewed: ${other.join('; ')}.`);
+            lines.push('', `Lock, minified, image and font files, never reviewed: ${names(skipped) || 'none in this PR'}.`);
+            if (!unreviewed.length) lines.push('', 'Everything else in the change was reviewed.');
+            lines.push('', '**Rules scored 0.4 or more** (one question per rule, for information only):', '');
+            for (const r of highRules) lines.push(`- ${r.p.toFixed(2)}: ${r.rule.slice(0, 300)}`);
+            if (!highRules.length) lines.push('- None.');
+            lines.push('', `**Files seen** (${rounds.length} round${rounds.length === 1 ? '' : 's'}, ${files.length} file${files.length === 1 ? '' : 's'} in the PR):`, '');
+            rounds.forEach((round, i) => lines.push(`- Round ${i + 1}: ${files.length > 300 ? `${round.files.length} files` : names(round.files) || '(no files)'}`));
 
             lines.push(
               '',
@@ -383,6 +544,9 @@ jobs:
             );
             await upsertComment(lines.join('\n'));
             core.info(`Result: ${title}`);
-            if (failing.length) {
-              core.setFailed(`Likely problems: ${failing.map((w) => `${w.id}=${w.p.toFixed(2)}`).join(', ')}`);
+            if (title === 'fail') {
+              core.setFailed([
+                failing.length ? `Likely problems: ${failing.map((w) => `${w.id}=${w.p.toFixed(2)}`).join(', ')}.` : '',
+                unreviewed.length ? `Not reviewed: ${unreviewed.join(' ')}` : '',
+              ].join(' ').trim());
             }
