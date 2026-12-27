@@ -270,7 +270,10 @@ jobs:
             async function ask(batch) {
               // The OpenRouter workspace guardrail answers HTTP 403 to requests with IP addresses
               // (and may do so for emails), so redact them from every text sent: diff, PR text, rules.
-              const body = JSON.stringify({ model: MODEL, state: { ...baseState, diff: batch.diff }, questions: QUESTIONS })
+              // Cutting text by length can split an emoji in two, and the API rejects that half
+              // as invalid Unicode (HTTP 400), so repair every string as it is serialised.
+              const request = { model: MODEL, state: { ...baseState, diff: batch.diff }, questions: QUESTIONS };
+              const body = JSON.stringify(request, (_, v) => (typeof v === 'string' ? v.toWellFormed() : v))
                 .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '<ip>')
                 .replace(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![\w:])/gi, '<ip>')
                 .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>');
