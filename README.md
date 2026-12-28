@@ -1,6 +1,6 @@
 # ci-standards
 
-Shared CI for Julian's repos. Every repo runs the same baseline checks, gets an AI review comment on each pull request, and has a protected main branch that needs a passing CI run and Julian's approval to merge.
+Shared CI for Julian's repos. Every repo runs the same baseline checks, gets an AI review comment on each pull request, and has a protected main branch that needs a passing CI run and one approval to merge.
 
 The design and the decisions behind it are in `plans/ci-and-agent-merging.md` in the Hermes home directory.
 
@@ -56,7 +56,7 @@ Six questions decide the result, and each asks whether there is a problem: obvio
 - A score from 0.65 to 0.75 is asked twice more, and the median of the three decides. The comment shows all three.
 - The comment is a table with each question, its answer, its probability and its result, then what was not reviewed, the rules that scored 0.4 or more and the files in each round (only counts above 300 files).
 - CI results and merge state come from the GitHub API and are listed separately in the comment. The model is not asked about them.
-- It is a comment only. It never approves or requests changes. Julian's approval is the gate.
+- It is a comment only. It never approves or requests changes. A reviewer's approval is the gate.
 - `REVIEW.md` is read from the base branch, so a PR cannot loosen its own review. The default rules are in the workflow. A rule is a list item, with any indented lines under it.
 - The whole change goes in one request, using Jev's [long-context mode](https://docs.typesafe.ai/models#long-context): 262,144 tokens instead of 64,000 per request and 32,000 per question. The workflow sends TypeSafe's `TypeSafe-Danger-Zone-Long-Context` header. In tests on 2026-12-27, OpenRouter took long requests with or without it, and about 900,000 bytes of code or JSON fit. TypeSafe says accuracy can drop as a request gets longer.
 - A change too big for one request is reviewed in rounds. Files that share a name with their test (`photos.py` and `test_photos.py`) stay in the same round when they fit, and a file too big for one round is split between lines. Each question shows its worst round, and the comment says how many there were. The workflow starts at 900,000 bytes, and when the API answers `max_tokens_exceeded` it repacks into smaller rounds.
@@ -67,14 +67,14 @@ Six questions decide the result, and each asks whether there is a problem: obvio
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 - The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
 - The first step of the `review` job adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The step needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The step skips PRs Julian wrote and PRs he is already assigned to.
-- The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after Julian's approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step.
+- The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after an approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step.
 - Because of that step, the `review` job holds `contents: write` and `pull-requests: write`. The job never checks out PR code and runs nothing from the PR, and it has to stay that way. `templates/ci.yml` grants both permissions, and a caller with a narrower `permissions:` block must add `contents: write`. **Order:** a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge a change here that asks for more.
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
 
 ## Post-merge dispatch
 
-Auto-merge merges as `GITHUB_TOKEN`, and GitHub starts no workflows for a push made with that token. A repo whose `main` has a push-triggered workflow, such as an image build that a deploy pulls from, would merge a PR and never run it. `workflow_dispatch` is the documented exception: `GITHUB_TOKEN` may start a workflow that way. A review event is created by Julian, so it does start workflows.
+Auto-merge merges as `GITHUB_TOKEN`, and GitHub starts no workflows for a push made with that token. A repo whose `main` has a push-triggered workflow, such as an image build that a deploy pulls from, would merge a PR and never run it. `workflow_dispatch` is the documented exception: `GITHUB_TOKEN` may start a workflow that way. A review event is created by the reviewer, not by `GITHUB_TOKEN`, so it does start workflows.
 
 `post-merge-dispatch.yml` is a reusable workflow that uses both facts. The caller runs it on `pull_request_review`. It does nothing unless the review is an approval on a PR from the same repo, not a fork, into the default branch. It then checks the PR every 15 seconds for up to 20 minutes. That covers the time the required checks take to finish, since auto-merge waits for them. When the PR is merged, it goes on only if GitHub Actions did the merge, because a merge by Julian or an app already starts the push workflows. It then runs `gh workflow run FILE --ref main` for each file in the `dispatch` input. If the PR is closed without merging, or is still open after 20 minutes, it logs a notice and ends without failing. A file that does not exist or has no `workflow_dispatch` trigger logs a warning and does not fail the run. A second approval of the same PR cancels the first run, so the dispatch happens once.
 
@@ -89,7 +89,7 @@ The inputs:
 
 The job needs `actions: write`, `pull-requests: read` and `contents: read`, and uses only `GITHUB_TOKEN`. `templates/ci.yml` grants `actions: write` in its `permissions:` block, so a caller with a narrower block must add it.
 
-To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and set `dispatch`. Every workflow it names must have `workflow_dispatch:` under `on:`, next to its `push:` trigger. The template skips `baseline` on review events, and the `ai-review` jobs already run only on pull requests, so an approval runs nothing else. A repo with no push-on-main workflow can delete the `pull_request_review` trigger and the job. Julian approves after the checks finish, so the wait is usually short. A dispatched run starts from the tip of `main`, which includes the merged PR and anything merged after it.
+To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and set `dispatch`. Every workflow it names must have `workflow_dispatch:` under `on:`, next to its `push:` trigger. The template skips `baseline` on review events, and the `ai-review` jobs already run only on pull requests, so an approval runs nothing else. A repo with no push-on-main workflow can delete the `pull_request_review` trigger and the job. A PR is usually approved after the checks finish, so the wait is usually short. A dispatched run starts from the tip of `main`, which includes the merged PR and anything merged after it.
 
 ## Add a repo
 
@@ -157,9 +157,9 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
 
 `scripts/setup-repo.py` takes a repo and uses the `gh` login of whoever runs it, so run it as Julian. It:
 
-1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, a code owner review required, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
+1. Protects the default branch: pull requests required, `baseline / gate` and `ai-review / review` required, one approving review, stale approvals dismissed, force pushes and deletion blocked. Admins can bypass, which is how Julian merges his own PRs.
 
-   The code owner rule needs `.github/CODEOWNERS` with `* @julian-heidt` on the default branch. With it, an approval from an agent app does not unlock a merge. Without the file the rule does nothing.
+   A code owner review is not required, so an approval from an agent app counts and can unlock a merge. Who may approve which PR is set by the rules in `hermes-config`, not by GitHub.
 2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the auto-merge step in `ai-review.yml` needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
 4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
@@ -181,7 +181,7 @@ Exit code 4 means a required check comes from a workflow with `paths` or `paths-
 
 Agents open PRs with `gh pr create --assignee julian-heidt`, so the assignment exists before CI runs. The assign step in `ai-review.yml` covers PRs opened without it.
 
-Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only after Julian approves it and the required checks pass. Agents never merge directly, never use `--admin` and never approve their own PR. The auto-merge step in `ai-review.yml` does the same for every PR, so the agent command is a harmless repeat and a PR opened without it is still covered.
+Right after that, agents run `gh pr merge <n> --auto --squash` on every PR they open. This enables auto-merge and is not a merge. The PR merges only once it is approved and the required checks pass. Jarvis approves the team agents' PRs and Julian approves the rest, as `rules/base.md` in `hermes-config` sets out. Agents never merge directly, never use `--admin` and never approve their own PR. The auto-merge step in `ai-review.yml` does the same for every PR, so the agent command is a harmless repeat and a PR opened without it is still covered.
 
 The agent or team that opened a PR watches its checks. When `ai-review / review` fails, it investigates the comment, since it knows why the change was made. No second model reviews the change.
 
