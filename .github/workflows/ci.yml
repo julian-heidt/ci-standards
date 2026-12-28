@@ -13,8 +13,19 @@ jobs:
   baseline:
     uses: ./.github/workflows/baseline.yml
 
+  tests:
+    runs-on: ubuntu-latest
+    # Runs the PR's code, so it gets no write token.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -v
+
   ai-review:
-    needs: baseline
+    needs: [baseline, tests]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     permissions:
       # write: the auto-merge step in ai-review.yml.

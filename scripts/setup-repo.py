@@ -34,10 +34,12 @@ FILTER_KEYS = ("paths", "paths-ignore")
 
 
 def default_env_file() -> Path:
-    home = os.environ.get("HERMES_HOME") or str(
-        Path.home() / "AppData" / "Local" / "hermes"
-    )
-    return Path(home) / ".env"
+    home = os.environ.get("HERMES_HOME")
+    if home:
+        return Path(home) / ".env"
+    if sys.platform == "win32":
+        return Path.home() / "AppData" / "Local" / "hermes" / ".env"
+    return Path.home() / ".hermes" / ".env"
 
 
 def read_env_value(path: Path, name: str) -> str | None:
@@ -348,8 +350,8 @@ def fetch_workflows(repo: str, ref: str) -> tuple[dict[str, str], str]:
 
 def check_path_filters(
     repo: str, ref: str, checks: list[str]
-) -> list[tuple[str, str, list[str]]]:
-    """Print warnings for unverifiable checks and return the path-filtered ones."""
+) -> tuple[list[tuple[str, str, list[str]]], list[str], str]:
+    """Warn about unverifiable checks. Returns (filtered, unmatched, read error)."""
     workflows, error = fetch_workflows(repo, ref)
     if error:
         print(
@@ -361,7 +363,7 @@ def check_path_filters(
             f"Warning: no workflow job in {repo} matches the check '{check}', so its path filters could not be checked.",
             file=sys.stderr,
         )
-    return filtered
+    return filtered, unmatched, error
 
 
 def print_path_filtered(
@@ -395,9 +397,16 @@ def audit(repo: str, branch: str) -> None:
         if c.get("context") and c["context"] not in checks
     ]
     print(f"Required checks: {checks or 'none'}")
-    filtered = check_path_filters(repo, branch, checks)
+    filtered, unmatched, error = check_path_filters(repo, branch, checks)
     if not filtered:
-        print("No required check comes from a path-filtered workflow.")
+        if error:
+            sys.exit(
+                f"Audit incomplete: could not read all workflows of {repo} ({error})."
+            )
+        if unmatched:
+            print(f"No path filter found, but these were not checked: {unmatched}")
+        else:
+            print("No required check comes from a path-filtered workflow.")
         return
     print(
         "Required checks from path-filtered workflows (these stay pending on PRs that skip the paths):"
@@ -463,7 +472,7 @@ def main() -> None:
         audit(args.repo, branch)
         return
     if args.require_check:
-        filtered = check_path_filters(args.repo, branch, args.require_check)
+        filtered, _, _ = check_path_filters(args.repo, branch, args.require_check)
         if filtered and not args.allow_path_filtered:
             print(
                 f"\nRefusing to require checks from path-filtered workflows in {args.repo}.\n"

@@ -43,6 +43,8 @@ jobs:
 
       - name: Detect file types
         id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # The runner shell runs with -e and pipefail. grep exits 1 on no match, which is fine here.
           set +e +o pipefail
@@ -52,45 +54,59 @@ jobs:
 
           # A repo can list paths to leave out of every check except gitleaks in
           # .ci-exclude: one git glob pathspec per line, # starts a comment.
+          # A pull request reads the base branch's copy, so it cannot exclude
+          # its own files.
           specs=()
-          if [ -f .ci-exclude ]; then
+          if [ -n "$BASE_SHA" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" || { echo "::error::base commit $BASE_SHA is not in the checkout"; exit 1; }
+            if git cat-file -e "$BASE_SHA:.ci-exclude" 2>/dev/null; then
+              git show "$BASE_SHA:.ci-exclude" > "$out/ci-exclude" || exit 1
+            fi
+          elif [ -f .ci-exclude ]; then
+            cp .ci-exclude "$out/ci-exclude" || exit 1
+          fi
+          if [ -f "$out/ci-exclude" ]; then
             while IFS= read -r p || [ -n "$p" ]; do
               p="${p%$'\r'}"
               case "$p" in '' | '#'*) continue ;; esac
               specs+=(":(exclude,glob)$p")
-            done < .ci-exclude
+            done < "$out/ci-exclude"
           fi
-          git -c core.quotepath=off ls-files -- . "${specs[@]}" > "$out/all.txt" || { echo "::error::git rejected a pattern in .ci-exclude"; exit 1; }
-          git ls-files -z -- . "${specs[@]}" > "$out/all0" || exit 1
+          # Every list is NUL-delimited: line output quotes some file names,
+          # and a quoted name matches no extension below.
+          git ls-files -z -- . "${specs[@]}" > "$out/all0" || { echo "::error::git rejected a pattern in .ci-exclude"; exit 1; }
           git -c core.quotepath=off grep -I -z --name-only -e '' -- . "${specs[@]}" > "$out/text0"
           [ $? -le 1 ] || { echo "::error::git rejected a pattern in .ci-exclude"; exit 1; }
           echo "excluded=${#specs[@]} patterns"
 
-          grep -E '\.pyi?$' "$out/all.txt" > "$out/python.txt"
-          grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$' "$out/all.txt" > "$out/js.txt"
-          grep -E '(^|/)(Dockerfile(\.[^/]+)?|[^/]+\.[Dd]ockerfile)$' "$out/all.txt" > "$out/docker.txt"
-          grep -E '\.ya?ml$' "$out/all.txt" > "$out/yaml.txt"
-          grep -E '\.(ps1|psm1)$' "$out/all.txt" > "$out/powershell.txt"
+          LC_ALL=C grep -zE '\.pyi?$' "$out/all0" > "$out/python.txt"
+          LC_ALL=C grep -zE '\.(js|jsx|ts|tsx|mjs|cjs)$' "$out/all0" > "$out/js.txt"
+          LC_ALL=C grep -zE '(^|/)(Dockerfile(\.[^/]+)?|[^/]+\.[Dd]ockerfile)$' "$out/all0" > "$out/docker.txt"
+          LC_ALL=C grep -zE '\.ya?ml$' "$out/all0" > "$out/yaml.txt"
+          LC_ALL=C grep -zE '\.(ps1|psm1)$' "$out/all0" > "$out/powershell.txt"
 
           # Shell: by extension, or by shebang for files without one.
           : > "$out/shell.txt"
-          while IFS= read -r f; do
-            case "$f" in
-              *.sh | *.bash) echo "$f" >> "$out/shell.txt" ;;
-              *.*) ;;
+          while IFS= read -r -d '' f; do
+            # Match on the file name only: a dot in a directory is no extension.
+            name="${f##*/}"
+            case "$name" in
+              *.sh | *.bash) printf '%s\0' "$f" >> "$out/shell.txt" ;;
+              # ?*.* leaves a dotfile such as .envrc to the shebang check.
+              ?*.*) ;;
               *)
                 if [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
-                  echo "$f" >> "$out/shell.txt"
+                  printf '%s\0' "$f" >> "$out/shell.txt"
                 fi
                 ;;
             esac
-          done < "$out/all.txt"
+          done < "$out/all0"
 
           # Compose and stack files are YAML files with a top-level services key.
           : > "$out/compose.txt"
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             if [ -f "$f" ] && grep -qE '^services:' "$f"; then
-              echo "$f" >> "$out/compose.txt"
+              printf '%s\0' "$f" >> "$out/compose.txt"
             fi
           done < "$out/yaml.txt"
 
@@ -189,8 +205,8 @@ jobs:
         run: |
           rc=0
           py="$RUNNER_TEMP/lists/python.txt"
-          xargs -d '\n' -a "$py" ruff check --force-exclude || rc=1
-          xargs -d '\n' -a "$py" ruff format --check --diff --force-exclude || rc=1
+          xargs -0 -a "$py" ruff check --force-exclude || rc=1
+          xargs -0 -a "$py" ruff format --check --diff --force-exclude || rc=1
           exit "$rc"
 
       - name: shellcheck and shfmt
@@ -209,12 +225,12 @@ jobs:
             "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
           echo "$SHFMT_SHA256  $RUNNER_TEMP/bin/shfmt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/shfmt"
-          xargs -d '\n' -a "$lists/shell.txt" shellcheck || rc=1
+          xargs -0 -a "$lists/shell.txt" shellcheck || rc=1
           # shfmt reads .editorconfig. Without one, use two-space indents.
           if [ -f .editorconfig ]; then
-            xargs -d '\n' -a "$lists/shell.txt" shfmt -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -d || rc=1
           else
-            xargs -d '\n' -a "$lists/shell.txt" shfmt -i 2 -ci -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -i 2 -ci -d || rc=1
           fi
           exit "$rc"
 
@@ -239,7 +255,7 @@ jobs:
           if [ "$HAS_PRETTIER" = true ]; then
             npx --yes prettier@"$PRETTIER_VERSION" --check . || rc=1
           else
-            xargs -d '\n' -a "$lists/js.txt" npx --yes prettier@"$PRETTIER_VERSION" --check || rc=1
+            xargs -0 -a "$lists/js.txt" npx --yes prettier@"$PRETTIER_VERSION" --check || rc=1
           fi
           exit "$rc"
 
@@ -250,7 +266,7 @@ jobs:
             "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
           echo "$HADOLINT_SHA256  $RUNNER_TEMP/bin/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/hadolint"
-          xargs -d '\n' -a "$RUNNER_TEMP/lists/docker.txt" hadolint --failure-threshold warning
+          xargs -0 -a "$RUNNER_TEMP/lists/docker.txt" hadolint --failure-threshold warning
 
       - name: yamllint
         if: ${{ !cancelled() && steps.detect.outputs.yaml == 'true' }}
@@ -265,16 +281,16 @@ jobs:
               check-keys: false
           EOF
           if [ -f .yamllint ] || [ -f .yamllint.yml ] || [ -f .yamllint.yaml ]; then
-            xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github
+            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github
           else
-            xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml"
+            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml"
           fi
 
       - name: docker compose config
         if: ${{ !cancelled() && steps.detect.outputs.compose == 'true' }}
         run: |
           rc=0
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             echo "::group::$f"
             docker compose -f "$f" config --quiet --no-env-resolution || rc=1
             echo "::endgroup::"
