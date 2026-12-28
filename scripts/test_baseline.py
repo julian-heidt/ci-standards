@@ -4,6 +4,7 @@ Run: python scripts/test_baseline.py
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,9 +15,9 @@ from pathlib import Path
 BASELINE = Path(__file__).parents[1] / ".github" / "workflows" / "baseline.yml"
 
 
-def detect_script() -> str:
-    """Return the `run` block of the "Detect file types" step."""
-    step = BASELINE.read_text(encoding="utf-8").split("- name: Detect file types")[1]
+def step_script(name: str) -> str:
+    """Return the `run` block of the named step."""
+    step = BASELINE.read_text(encoding="utf-8").split(f"- name: {name}\n")[1]
     step = step.split("\n      - name: ")[0].split("\n      # ")[0]
     return textwrap.dedent(step.split("run: |\n")[1])
 
@@ -58,7 +59,7 @@ class DetectFileTypes(unittest.TestCase):
             "BASE_SHA": base_sha,
         }
         subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", detect_script()],
+            ["bash", "-eo", "pipefail", "-c", step_script("Detect file types")],
             cwd=self.repo,
             env=env,
             check=True,
@@ -110,6 +111,69 @@ class DetectFileTypes(unittest.TestCase):
         self.commit({"a.py": ""})
         with self.assertRaises(subprocess.CalledProcessError):
             self.detect("0" * 40)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "needs shellcheck")
+    def test_lint_past_a_non_utf8_name(self):
+        """A finding in a file with such a name must not hide later findings."""
+        self.commit(
+            {
+                "a\udcff.sh": "#!/bin/sh\necho $1\n",
+                "z.sh": "#!/bin/sh\nunused=1\n",
+            }
+        )
+        self.detect()
+        result = self.lint_shell()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"SC2086", result.stdout)
+        self.assertIn(b"SC2034", result.stdout)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "needs shellcheck")
+    def test_lint_dash_names(self):
+        """A leading dash in a name must not turn it into an option."""
+        sh = "#!/bin/sh\necho $1\n"
+        self.commit({"-": sh, "-P.sh": sh, "-run": sh})
+        self.detect()
+        result = self.lint_shell()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"In -P.sh line 2", result.stdout)
+        self.assertIn(b"In -run line 2", result.stdout)
+        self.assertIn(b"In ./- line 2", result.stdout)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "needs shellcheck")
+    def test_lint_in_a_c_locale(self):
+        """A non-ASCII name must not crash shellcheck on a runner with no UTF-8."""
+        self.commit(
+            {
+                "\u00e9.sh": "#!/bin/sh\necho $1\n",
+                "z.sh": "#!/bin/sh\nunused=1\n",
+            }
+        )
+        self.detect()
+        result = self.lint_shell(LC_ALL="C")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"SC2086", result.stdout)
+        self.assertIn(b"SC2034", result.stdout)
+
+    def lint_shell(self, **extra_env):
+        """Run the shellcheck step after its downloads, with shfmt stubbed."""
+        step = step_script("shellcheck and shfmt")
+        lint = step.split('chmod +x "$RUNNER_TEMP/bin/shfmt"\n')[1]
+        stub = self.temp / "shfmt"
+        stub.write_text("#!/bin/sh\n", encoding="utf-8")
+        stub.chmod(0o755)
+        env = os.environ | {
+            "RUNNER_TEMP": str(self.temp),
+            "PATH": f"{self.temp}{os.pathsep}{os.environ['PATH']}",
+            **extra_env,
+        }
+        script = 'rc=0\nlists="$RUNNER_TEMP/lists"\n' + lint
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
 
 
 if __name__ == "__main__":

@@ -88,6 +88,8 @@ jobs:
           # Shell: by extension, or by shebang for files without one.
           : > "$out/shell.txt"
           while IFS= read -r -d '' f; do
+            # A root file named - would otherwise be read as stdin.
+            [ "$f" = - ] && f=./-
             # Match on the file name only: a dot in a directory is no extension.
             name="${f##*/}"
             case "$name" in
@@ -95,7 +97,7 @@ jobs:
               # ?*.* leaves a dotfile such as .envrc to the shebang check.
               ?*.*) ;;
               *)
-                if [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
+                if [ -f "$f" ] && head -n 1 -- "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
                   printf '%s\0' "$f" >> "$out/shell.txt"
                 fi
                 ;;
@@ -225,12 +227,18 @@ jobs:
             "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
           echo "$SHFMT_SHA256  $RUNNER_TEMP/bin/shfmt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/shfmt"
-          xargs -0 -a "$lists/shell.txt" shellcheck || rc=1
+          # shellcheck crashes when it prints a name that is not valid UTF-8, and
+          # skips the files after it. Its checkstyle format does not crash. A C
+          # locale makes it crash on any non-ASCII name, so set a UTF-8 one.
+          LC_ALL=C.UTF-8 grep -zax '.*' "$lists/shell.txt" > "$lists/shell-utf8.txt" || [ $? -eq 1 ]
+          LC_ALL=C.UTF-8 grep -zaxv '.*' "$lists/shell.txt" > "$lists/shell-raw.txt" || [ $? -eq 1 ]
+          LC_ALL=C.UTF-8 xargs -0 -r -a "$lists/shell-utf8.txt" shellcheck -- || rc=1
+          LC_ALL=C.UTF-8 xargs -0 -r -a "$lists/shell-raw.txt" shellcheck -f checkstyle -- || rc=1
           # shfmt reads .editorconfig. Without one, use two-space indents.
           if [ -f .editorconfig ]; then
-            xargs -0 -a "$lists/shell.txt" shfmt -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -d -- || rc=1
           else
-            xargs -0 -a "$lists/shell.txt" shfmt -i 2 -ci -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -i 2 -ci -d -- || rc=1
           fi
           exit "$rc"
 
