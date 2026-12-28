@@ -95,12 +95,13 @@ jobs:
           done < "$out/yaml.txt"
 
           eslint=false
-          if ls eslint.config.* .eslintrc .eslintrc.* > /dev/null 2>&1 ||
+          # One test per pattern: ls fails if any one of its arguments matches nothing.
+          if compgen -G 'eslint.config.*' > /dev/null || [ -f .eslintrc ] || compgen -G '.eslintrc.*' > /dev/null ||
             { [ -f package.json ] && grep -q '"eslintConfig"' package.json; }; then
             eslint=true
           fi
           prettier=false
-          if ls .prettierrc .prettierrc.* prettier.config.* > /dev/null 2>&1 ||
+          if [ -f .prettierrc ] || compgen -G '.prettierrc.*' > /dev/null || compgen -G 'prettier.config.*' > /dev/null ||
             { [ -f package.json ] && grep -q '"prettier"[[:space:]]*:' package.json; }; then
             prettier=true
           fi
@@ -263,7 +264,7 @@ jobs:
             truthy:
               check-keys: false
           EOF
-          if ls .yamllint .yamllint.yml .yamllint.yaml > /dev/null 2>&1; then
+          if [ -f .yamllint ] || [ -f .yamllint.yml ] || [ -f .yamllint.yaml ]; then
             xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github
           else
             xargs -d '\n' -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml"
