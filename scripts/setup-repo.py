@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Apply the ci-standards repo rules to one GitHub repo with the gh CLI.
 
-Run it as Julian's gh login. It is safe to run again: every step sets state
-instead of adding to it.
+Run it as Julian's gh login. It is safe to run again: every step sets state,
+except that required checks already on the branch are kept and only added to.
 
 Before it applies a --require-check it reads the repo's workflows and refuses
 (exit code 4) if the workflow behind the check has paths or paths-ignore on
@@ -99,9 +99,28 @@ def needs_pro(status: int, message: str) -> bool:
     return status == 403 and "upgrade" in message.lower()
 
 
-def protection_payload(contexts: list[str]) -> dict:
+def merge_checks(protection: dict, wanted: list[str]) -> list[dict]:
+    """Keep every check the branch already requires and add the missing wanted ones."""
+    required = protection.get("required_status_checks") or {}
+    # A null app_id means any app. Omitting it in the PUT would pin a recent one.
+    checks = [
+        {
+            "context": c["context"],
+            "app_id": -1 if c.get("app_id") is None else c["app_id"],
+        }
+        for c in required.get("checks") or []
+    ]
+    present = {c["context"] for c in checks}
+    for context in [*(required.get("contexts") or []), *wanted]:
+        if context not in present:
+            checks.append({"context": context})
+            present.add(context)
+    return checks
+
+
+def protection_payload(checks: list[dict]) -> dict:
     return {
-        "required_status_checks": {"strict": False, "contexts": contexts},
+        "required_status_checks": {"strict": False, "checks": checks},
         "enforce_admins": False,
         "required_pull_request_reviews": {
             "required_approving_review_count": 1,
@@ -114,10 +133,9 @@ def protection_payload(contexts: list[str]) -> dict:
     }
 
 
-def describe_current_protection(repo: str, branch: str) -> str:
-    status, data, message = gh_api("GET", f"repos/{repo}/branches/{branch}/protection")
+def describe_current_protection(status: int, data, message: str) -> str:
     if status == 200 and isinstance(data, dict):
-        contexts = (data.get("required_status_checks") or {}).get("contexts", [])
+        contexts = [c["context"] for c in merge_checks(data, [])]
         return f"protected already, required checks: {contexts or 'none'}"
     if status == 404:
         return "not protected"
@@ -468,19 +486,28 @@ def main() -> None:
             print_path_filtered(filtered)
     visibility = "private" if repo_info.get("private") else "public"
     can_admin = bool((repo_info.get("permissions") or {}).get("admin"))
-    contexts = REQUIRED_CHECKS + [
-        c for c in args.require_check if c not in REQUIRED_CHECKS
-    ]
-    payload = protection_payload(contexts)
+    status, current, message = gh_api(
+        "GET", f"repos/{args.repo}/branches/{branch}/protection"
+    )
+    readable = status == 404 or (status == 200 and isinstance(current, dict))
+    existing = current if status == 200 and readable else {}
+    payload = protection_payload(
+        merge_checks(existing, REQUIRED_CHECKS + args.require_check)
+    )
     secret_value = read_env_value(args.env_file, SECRET_NAME)
 
     print(f"Repo:    {args.repo} ({visibility}), branch {branch}")
     print(
         f"Admin:   {'yes' if can_admin else 'NO, the gh login cannot change settings here'}"
     )
-    print(f"Today:   {describe_current_protection(args.repo, branch)}")
-    print(f"\n1. Protect {branch} with:")
-    print(json.dumps(payload, indent=2))
+    print(f"Today:   {describe_current_protection(status, current, message)}")
+    if readable:
+        print(f"\n1. Protect {branch} with:")
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"\n1. Protect {branch}: settings not shown, the existing required checks cannot be read."
+        )
     print("\n2. Enable auto-merge on the repo (allow_auto_merge=true).")
     print("3. Delete head branches after merge (delete_branch_on_merge=true).")
     print(
@@ -493,6 +520,10 @@ def main() -> None:
             print(
                 f"A real run would stop before changing anything: {SECRET_NAME} is missing."
             )
+        if not readable:
+            print(
+                "A real run would stop before changing anything: branch protection cannot be read."
+            )
         return
 
     if not secret_value:
@@ -504,6 +535,13 @@ def main() -> None:
         sys.exit(EXIT_NEEDS_INPUT)
     if not can_admin:
         sys.exit(f"The gh login has no admin access to {args.repo}.")
+    if needs_pro(status, message):
+        fail_needs_pro(args.repo)
+    if not readable:
+        sys.exit(
+            f"Cannot read branch protection of {args.repo}:{branch} (HTTP {status}: {message}). "
+            "Nothing was changed, so no required check is overwritten."
+        )
 
     status, _, message = gh_api(
         "PUT", f"repos/{args.repo}/branches/{branch}/protection", payload

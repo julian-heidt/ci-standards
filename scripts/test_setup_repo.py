@@ -1,8 +1,12 @@
 """Tests for setup-repo.py. Run: python scripts/test_setup_repo.py"""
 
+import contextlib
 import importlib.util
+import io
+import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location(
     "setup_repo", Path(__file__).with_name("setup-repo.py")
@@ -102,6 +106,119 @@ class ProtectionPayload(unittest.TestCase):
         self.assertIs(reviews["require_code_owner_reviews"], True)
         self.assertEqual(reviews["required_approving_review_count"], 1)
         self.assertIs(reviews["dismiss_stale_reviews"], True)
+
+
+EXISTING = {
+    "required_status_checks": {
+        "contexts": ["baseline / gate", "tests", "lint"],
+        "checks": [
+            {"context": "baseline / gate", "app_id": 15368},
+            {"context": "tests", "app_id": 15368},
+            {"context": "lint", "app_id": None},
+        ],
+    }
+}
+MERGED = [
+    {"context": "baseline / gate", "app_id": 15368},
+    {"context": "tests", "app_id": 15368},
+    {"context": "lint", "app_id": -1},
+    {"context": "ai-review / review"},
+]
+
+
+class KeepRequiredChecks(unittest.TestCase):
+    def run_main(self, protection, *extra):
+        """Run main() against a fake API. Returns (PUT and PATCH calls, output, exit code)."""
+        writes = []
+
+        def fake_api(method, path, body=None):
+            if method != "GET":
+                writes.append((method, path, body))
+                return 200, {}, ""
+            if path.endswith("/protection"):
+                return protection
+            repo = {"default_branch": "main", "permissions": {"admin": True}}
+            return 200, repo, ""
+
+        out = io.StringIO()
+        code = 0
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with (
+            mock.patch.object(setup_repo, "gh_api", fake_api),
+            mock.patch.object(setup_repo, "gh", return_value=done),
+            mock.patch.object(setup_repo, "read_env_value", return_value="x"),
+            mock.patch("sys.argv", ["setup-repo.py", "--repo", "o/r", *extra]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            try:
+                setup_repo.main()
+            except SystemExit as exit_:
+                code = exit_.code
+        return writes, out.getvalue(), code
+
+    def put_checks(self, writes):
+        return writes[0][2]["required_status_checks"]["checks"]
+
+    def test_rerun_keeps_existing_checks_and_app_ids(self):
+        writes, _, code = self.run_main((200, EXISTING, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual(writes[0][0], "PUT")
+        self.assertEqual(self.put_checks(writes), MERGED)
+        self.assertNotIn("contexts", writes[0][2]["required_status_checks"])
+
+    def test_require_check_adds_without_duplicates(self):
+        with mock.patch.object(setup_repo, "check_path_filters", return_value=[]):
+            writes, _, _ = self.run_main(
+                (200, EXISTING, ""),
+                *("--require-check", "tests", "--require-check", "e2e"),
+                *("--require-check", "e2e"),
+            )
+        self.assertEqual(self.put_checks(writes), [*MERGED, {"context": "e2e"}])
+
+    def test_contexts_only_response_is_kept(self):
+        data = {"required_status_checks": {"contexts": ["tests"]}}
+        writes, _, _ = self.run_main((200, data, ""))
+        self.assertEqual(
+            [c["context"] for c in self.put_checks(writes)],
+            ["tests", *setup_repo.REQUIRED_CHECKS],
+        )
+
+    def test_unprotected_branch_gets_the_defaults(self):
+        writes, _, code = self.run_main((404, None, "Branch not protected"))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.put_checks(writes),
+            [{"context": c} for c in setup_repo.REQUIRED_CHECKS],
+        )
+
+    def test_unreadable_protection_writes_nothing(self):
+        for protection in (
+            (500, None, "boom"),
+            (403, None, "Resource not accessible"),
+            (0, None, "network"),
+            (200, None, ""),
+        ):
+            with self.subTest(protection=protection):
+                writes, _, code = self.run_main(protection)
+                self.assertEqual(writes, [])
+                self.assertIn("Cannot read branch protection", code)
+
+    def test_needs_pro_still_exits_3_without_writes(self):
+        writes, _, code = self.run_main((403, None, "Upgrade to GitHub Pro"))
+        self.assertEqual((writes, code), ([], setup_repo.EXIT_NEEDS_INPUT))
+
+    def test_dry_run_shows_merged_checks(self):
+        writes, out, _ = self.run_main((200, EXISTING, ""), "--dry-run")
+        self.assertEqual(writes, [])
+        self.assertIn('"context": "tests"', out)
+        self.assertIn("'lint'", out)
+
+    def test_dry_run_unreadable_shows_no_payload(self):
+        writes, out, code = self.run_main((500, None, "boom"), "--dry-run")
+        self.assertEqual((writes, code), ([], 0))
+        self.assertNotIn("required_status_checks", out)
+        self.assertIn("would stop before changing anything", out)
 
 
 class CheckMatching(unittest.TestCase):
