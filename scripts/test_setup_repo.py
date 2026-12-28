@@ -97,9 +97,9 @@ class PullRequestFilters(unittest.TestCase):
 
 
 class ProtectionPayload(unittest.TestCase):
-    def test_requires_one_code_owner_review(self):
+    def test_requires_one_review_from_any_reviewer(self):
         reviews = setup_repo.protection_payload(["a"])["required_pull_request_reviews"]
-        self.assertIs(reviews["require_code_owner_reviews"], True)
+        self.assertIs(reviews["require_code_owner_reviews"], False)
         self.assertEqual(reviews["required_approving_review_count"], 1)
         self.assertIs(reviews["dismiss_stale_reviews"], True)
 
