@@ -95,7 +95,7 @@ jobs:
               # ?*.* leaves a dotfile such as .envrc to the shebang check.
               ?*.*) ;;
               *)
-                if [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
+                if [ -f "$f" ] && head -n 1 -- "$f" 2>/dev/null | grep -qaE '^#!.*\b(ba|da|k)?sh\b'; then
                   printf '%s\0' "$f" >> "$out/shell.txt"
                 fi
                 ;;
@@ -229,13 +229,13 @@ jobs:
           # skips the files after it. Its checkstyle format does not crash.
           LC_ALL=C.UTF-8 grep -zax '.*' "$lists/shell.txt" > "$lists/shell-utf8.txt" || [ $? -eq 1 ]
           LC_ALL=C.UTF-8 grep -zaxv '.*' "$lists/shell.txt" > "$lists/shell-raw.txt" || [ $? -eq 1 ]
-          xargs -0 -r -a "$lists/shell-utf8.txt" shellcheck || rc=1
-          xargs -0 -r -a "$lists/shell-raw.txt" shellcheck -f checkstyle || rc=1
+          xargs -0 -r -a "$lists/shell-utf8.txt" shellcheck -- || rc=1
+          xargs -0 -r -a "$lists/shell-raw.txt" shellcheck -f checkstyle -- || rc=1
           # shfmt reads .editorconfig. Without one, use two-space indents.
           if [ -f .editorconfig ]; then
-            xargs -0 -a "$lists/shell.txt" shfmt -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -d -- || rc=1
           else
-            xargs -0 -a "$lists/shell.txt" shfmt -i 2 -ci -d || rc=1
+            xargs -0 -a "$lists/shell.txt" shfmt -i 2 -ci -d -- || rc=1
           fi
           exit "$rc"
 
