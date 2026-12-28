@@ -171,7 +171,7 @@ python scripts/setup-repo.py --repo julian-heidt/NAME --dry-run
 python scripts/setup-repo.py --repo julian-heidt/NAME
 ```
 
-Every step sets state, so re-running is safe. Run it again after changing the required checks or rotating the key. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
+Re-running is safe. Run it again to add a required check or after rotating the key. Checks the branch already requires are kept, with the app each one is tied to, even when the run does not name them. The script never removes a required check: do that by hand on the repo's branch protection settings page on GitHub. Removing one of the two default checks there does not last, because the next run adds it back. If the current protection cannot be read (anything but success or 404, which means the branch is not protected), the script stops before changing anything. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
 
 Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub answers 403 and the script exits with code 3 and a message saying so.
 
