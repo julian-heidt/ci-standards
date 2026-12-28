@@ -65,7 +65,7 @@ class DetectFileTypes(unittest.TestCase):
             capture_output=True,
         )
         return {
-            path.stem: sorted(path.read_text(encoding="utf-8").split("\0")[:-1])
+            path.stem: sorted(path.read_text(errors="surrogateescape").split("\0")[:-1])
             for path in (self.temp / "lists").glob("*.txt")
         }
 
@@ -75,8 +75,13 @@ class DetectFileTypes(unittest.TestCase):
         self.commit(dict.fromkeys([*names, "a.d/notes.txt"], sh))
         self.assertEqual(self.detect()["shell"], sorted(names))
 
+    def test_bare_extension_names(self):
+        self.commit({"x/.sh": "", "x/.bash": ""})
+        self.assertEqual(self.detect()["shell"], ["x/.bash", "x/.sh"])
+
     def test_names_git_would_quote(self):
-        names = ['a"b', "a\\b", "a\tb", "a\nb", "é b"]
+        # \udcff is a byte that is not valid UTF-8.
+        names = ['a"b', "a\\b", "a\tb", "a\nb", "é b", "a\udcffb"]
         self.commit(
             {f"{n}.py": "" for n in names}
             | {f"{n}.yml": "services: {}\n" for n in names}
