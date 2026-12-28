@@ -154,6 +154,108 @@ class DetectFileTypes(unittest.TestCase):
         self.assertIn(b"SC2086", result.stdout)
         self.assertIn(b"SC2034", result.stdout)
 
+    def test_compose_dash_names(self):
+        """grep must not read -e.yml or -x.yml as options."""
+        names = ["-e.yml", "-x.yml", "z.yml"]
+        self.commit(dict.fromkeys(names, "services: {}\n"))
+        self.assertEqual(self.detect()["compose"], names)
+
+    def test_fixers_dash_names(self):
+        self.commit({"-h.txt": "x\n"})
+        self.detect()
+        hooks = [
+            "trailing-whitespace-fixer",
+            "end-of-file-fixer",
+            "check-merge-conflict",
+            "check-added-large-files",
+        ]
+        step = "Whitespace, end of file, large files, conflict markers"
+        calls = self.run_stubbed(step, hooks)
+        self.assertEqual(sorted(c[0] for c in calls), sorted(hooks))
+        for call in calls:
+            self.assert_operand(call, "-h.txt")
+
+    def test_ruff_dash_names(self):
+        self.commit({"-h.py": ""})
+        self.detect()
+        calls = self.run_stubbed("ruff", ["ruff"])
+        self.assertEqual([c[1] for c in calls], ["check", "format"])
+        for call in calls:
+            self.assert_operand(call, "-h.py")
+            # The cache cannot store a name that is not valid UTF-8.
+            self.assertIn("--no-cache", call)
+
+    def test_prettier_dash_names(self):
+        self.commit({"-h.js": ""})
+        self.detect()
+        calls = self.run_stubbed(
+            "eslint and prettier",
+            ["npx"],
+            env={"HAS_ESLINT": "false", "HAS_PRETTIER": "false"},
+        )
+        self.assertEqual(len(calls), 1)
+        self.assert_operand(calls[0], "-h.js")
+
+    def test_hadolint_dash_names(self):
+        self.commit({"-h.Dockerfile": ""})
+        self.detect()
+        calls = self.run_stubbed(
+            "hadolint",
+            ["hadolint"],
+            after='chmod +x "$RUNNER_TEMP/bin/hadolint"\n',
+        )
+        self.assertEqual(len(calls), 1)
+        self.assert_operand(calls[0], "-h.Dockerfile")
+
+    def test_yamllint_dash_names(self):
+        """With the default config and with the repo's own."""
+        for files in ({"-h.yml": ""}, {".yamllint": ""}):
+            self.commit(files)
+            self.detect()
+            calls = self.run_stubbed("yamllint", ["yamllint"])
+            self.assertEqual(len(calls), 1)
+            self.assert_operand(calls[0], "-h.yml")
+            for log in self.temp.glob("yamllint.??????"):
+                log.unlink()
+
+    def assert_operand(self, call, name):
+        """The file name comes after `--`, so it cannot be an option."""
+        self.assertIn("--", call)
+        self.assertIn(name, call[call.index("--") + 1 :])
+
+    def run_stubbed(self, step, tools, after=None, env=None):
+        """Run a step with stub tools and return the argv of each call."""
+        stubs = self.temp / "stubs"
+        stubs.mkdir(exist_ok=True)
+        for tool in tools:
+            stub = stubs / tool
+            stub.write_text(
+                "#!/bin/sh\n"
+                'log=$(mktemp "$RUNNER_TEMP/${0##*/}.XXXXXX")\n'
+                'printf \'%s\\0\' "${0##*/}" "$@" > "$log"\n',
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+        script = step_script(step)
+        if after:
+            script = script.split(after)[1]
+        subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=self.repo,
+            env=os.environ
+            | (env or {})
+            | {
+                "RUNNER_TEMP": str(self.temp),
+                "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            },
+            check=True,
+            capture_output=True,
+        )
+        logs = [log for tool in tools for log in self.temp.glob(f"{tool}.??????")]
+        calls = [log.read_text().split("\0")[:-1] for log in logs]
+        # ruff runs twice: order its calls by subcommand.
+        return sorted(calls, key=lambda c: c[:2])
+
     def lint_shell(self, **extra_env):
         """Run the shellcheck step after its downloads, with shfmt stubbed."""
         step = step_script("shellcheck and shfmt")
