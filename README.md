@@ -15,7 +15,7 @@ A repo calls two reusable workflows from its own `.github/workflows/ci.yml`.
 | trailing whitespace, end of file newline, files over 1 MB, merge-conflict markers | any text file |
 | gitleaks over the full git history | always |
 | ruff check and ruff format --check | `.py` files |
-| shellcheck and shfmt -d | `.sh` or `.bash` files, or files with a shell shebang |
+| shellcheck and shfmt -d | `.sh` or `.bash` files, or files without an extension that have a shell shebang |
 | PSScriptAnalyzer, in `pwsh` on Linux | `.ps1` or `.psm1` files |
 | eslint, and prettier --check | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` files |
 | hadolint | a `Dockerfile`, `Dockerfile.*` or `*.Dockerfile` |
@@ -45,6 +45,8 @@ Excluding files: a repo can keep stored data out of every check except gitleaks 
 results/**
 fixtures/**/*.patch
 ```
+
+A pull request is checked with the base branch's `.ci-exclude`, so a change to it takes effect once it is merged. To exclude files a repo does not have yet, merge the `.ci-exclude` change first. A push run reads the file it checked out.
 
 The excluded files skip the whitespace, end-of-file, large-file, ruff, shellcheck, shfmt, prettier, hadolint, yamllint and compose checks. To exclude a directory, write `dir/**`, because a bare `dir` or `dir/` matches nothing. A pattern git rejects fails the run. The excluded files are still scanned by gitleaks, so exclude a path from gitleaks with an allowlist in `.gitleaks.toml`. eslint, prettier on a repo with a prettier config, and PSScriptAnalyzer read their own ignore files and do not use `.ci-exclude`. The pre-push hook does not read it either; mirror the paths in an `exclude:` regex in `.pre-commit-config.yaml`.
 
@@ -162,7 +164,7 @@ Put repo-specific review rules in `REVIEW.md` at the repo root. Write them as a 
    A code owner review is not required, so an approval from an agent app counts and can unlock a merge. Who may approve which PR is set by the rules in `hermes-config`, not by GitHub.
 2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the auto-merge step in `ai-review.yml` needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
-4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`. The value goes to `gh secret set` on stdin and is never printed.
+4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`: under `HERMES_HOME` if set, else `~/AppData/Local/hermes` on Windows and `~/.hermes` elsewhere. The value goes to `gh secret set` on stdin and is never printed.
 
 The script does not add collaborators. Agents act as GitHub Apps (`julian-heidt-jarvis` on rack-pc, `julian-heidt-dume` on ai-laptop) that are installed on all of Julian's repos, so they already have repo access.
 
@@ -175,7 +177,7 @@ Re-running is safe. Run it again to add a required check or after rotating the k
 
 Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub answers 403 and the script exits with code 3 and a message saying so.
 
-Exit code 4 means a required check comes from a workflow with `paths` or `paths-ignore` on its `pull_request` trigger. Before applying any `--require-check`, the script reads the repo's `.github/workflows` and matches the check to a job by name or id, including matrix forms such as `build (backend)`. A match with a path filter stops the script with code 4 before anything changes. `--allow-path-filtered` overrides that. A check that matches no job only prints a warning. `--audit` reads the checks already required on the branch, prints the ones from path-filtered workflows, exits with code 4 if there are any, and changes nothing. Reading branch protection needs admin access, so with a read-only token the audit stops with the 403 message.
+Exit code 4 means a required check comes from a workflow with `paths` or `paths-ignore` on its `pull_request` trigger. Before applying any `--require-check`, the script reads the repo's `.github/workflows` and matches the check to a job by name or id, including matrix forms such as `build (backend)`. A match with a path filter stops the script with code 4 before anything changes. `--allow-path-filtered` overrides that. A check that matches no job only prints a warning. `--audit` reads the checks already required on the branch, prints the ones from path-filtered workflows, exits with code 4 if there are any, and changes nothing. If it finds none but could not read every workflow, it exits with code 1. Checks that match no job are listed as not checked. Reading branch protection needs admin access, so with a read-only token the audit stops with the 403 message.
 
 ## Agents
 

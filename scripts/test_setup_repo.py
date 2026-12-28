@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -168,7 +169,9 @@ class KeepRequiredChecks(unittest.TestCase):
         self.assertNotIn("contexts", writes[0][2]["required_status_checks"])
 
     def test_require_check_adds_without_duplicates(self):
-        with mock.patch.object(setup_repo, "check_path_filters", return_value=[]):
+        with mock.patch.object(
+            setup_repo, "check_path_filters", return_value=([], [], "")
+        ):
             writes, _, _ = self.run_main(
                 (200, EXISTING, ""),
                 *("--require-check", "tests", "--require-check", "e2e"),
@@ -219,6 +222,66 @@ class KeepRequiredChecks(unittest.TestCase):
         self.assertEqual((writes, code), ([], 0))
         self.assertNotIn("required_status_checks", out)
         self.assertIn("would stop before changing anything", out)
+
+
+class Audit(unittest.TestCase):
+    def run_audit(self, checks, workflows, error=""):
+        """Run audit() on a protected branch. Returns (output, exit code)."""
+        protection = {"required_status_checks": {"contexts": checks}}
+        out = io.StringIO()
+        code = 0
+        with (
+            mock.patch.object(setup_repo, "gh_api", return_value=(200, protection, "")),
+            mock.patch.object(
+                setup_repo, "fetch_workflows", return_value=(workflows, error)
+            ),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            try:
+                setup_repo.audit("o/r", "main")
+            except SystemExit as exit_:
+                code = exit_.code
+        return out.getvalue(), code
+
+    def test_unreadable_workflows_are_not_clean(self):
+        out, code = self.run_audit(["test"], {}, "HTTP 403: no")
+        self.assertIn("Audit incomplete", code)
+        self.assertNotIn("No required check", out)
+
+    def test_filter_found_beside_read_error(self):
+        _, code = self.run_audit(["build (backend)"], {"ci.yml": FILTERED}, "boom")
+        self.assertEqual(code, setup_repo.EXIT_PATH_FILTERED)
+
+    def test_unmatched_check_is_not_clean(self):
+        out, code = self.run_audit(["missing"], {"ci.yml": UNFILTERED})
+        self.assertEqual(code, 0)
+        self.assertIn("not checked: ['missing']", out)
+        self.assertNotIn("No required check", out)
+
+    def test_clean(self):
+        out, code = self.run_audit(["test"], {"ci.yml": UNFILTERED})
+        self.assertEqual(code, 0)
+        self.assertIn("No required check", out)
+
+
+class DefaultEnvFile(unittest.TestCase):
+    def test_by_platform_and_hermes_home(self):
+        home = Path.home()
+        for platform, env, want in (
+            ("linux", {}, home / ".hermes"),
+            ("win32", {}, home / "AppData" / "Local" / "hermes"),
+            ("linux", {"HERMES_HOME": "x"}, Path("x")),
+        ):
+            with (
+                self.subTest(platform=platform, env=env),
+                mock.patch.object(setup_repo.sys, "platform", platform),
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(Path, "home", return_value=home),
+            ):
+                if not env:
+                    os.environ.pop("HERMES_HOME", None)
+                self.assertEqual(setup_repo.default_env_file(), want / ".env")
 
 
 class CheckMatching(unittest.TestCase):
