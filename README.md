@@ -66,11 +66,23 @@ Six questions decide the result, and each asks whether there is a problem: obvio
 - If the key is missing, or `git` or OpenRouter fails, the job fails and the comment says why. It does not quietly pass.
 - A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 - The workflow input `dry-run: true` builds the requests and posts a stub comment without calling the model. It exists for testing the plumbing.
-- The first step of the `review` job adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The step needs `pull-requests: write`, which `templates/ci.yml` already grants, so callers made from the template need no change. A caller with a narrower `permissions:` block must add that line. The step skips PRs Julian wrote and PRs he is already assigned to.
+- The first step of the `review` job adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The step needs `pull-requests: write`, which `templates/ci.yml` already grants on the `ai-review` job. A caller with a narrower `permissions:` block must add that line. The step skips PRs Julian wrote and PRs he is already assigned to.
 - The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after an approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step.
-- Because of that step, the `review` job holds `contents: write` and `pull-requests: write`. The job never checks out PR code and runs nothing from the PR, and it has to stay that way. `templates/ci.yml` grants both permissions, and a caller with a narrower `permissions:` block must add `contents: write`. **Order:** a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge a change here that asks for more.
+- Because of that step, the `review` job holds `contents: write` and `pull-requests: write`. The job never checks out PR code and runs nothing from the PR, and it has to stay that way. `templates/ci.yml` grants both permissions on the `ai-review` job only, and a caller with a narrower `permissions:` block must add `contents: write`. **Order:** a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge a change here that asks for more.
 
 The model id is set in `AI_REVIEW_MODEL` in `ai-review.yml`. `typesafe/jev-1.13` is the fallback id. Probabilities differ between decision models, so re-check the thresholds after changing it.
+
+## Releases
+
+Callers pin each reusable workflow to the commit SHA of a release, with the tag in a comment:
+
+```yaml
+uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
+```
+
+This repo is public and its workflows run in other repos with their token and secrets, so a push to `main` must not reach them by itself. `ai-review` gets one secret by name, `OPENROUTER_CI_KEY`, never `secrets: inherit`.
+
+A change here reaches a caller only after a new release and a pin bump in that repo. To release, tag a commit on `main` whose CI passed (`gh release create vX.Y.Z --target <sha>`), then update the SHA and tag in `templates/ci.yml` and in the callers. Renovate, where a repo runs it, reads the tag comment and proposes the bump. That bump PR runs the new workflows before anyone approves it, so read the release before tagging it.
 
 ## Post-merge dispatch
 
@@ -87,13 +99,13 @@ The inputs:
 
 `workflow_dispatch` ignores a workflow's `paths:` filter, so set `paths` to match the filter on the push trigger. It applies to every file named in `dispatch`.
 
-The job needs `actions: write`, `pull-requests: read` and `contents: read`, and uses only `GITHUB_TOKEN`. `templates/ci.yml` grants `actions: write` in its `permissions:` block, so a caller with a narrower block must add it.
+The job needs `actions: write`, `pull-requests: read` and `contents: read`, and uses only `GITHUB_TOKEN`. The commented job in `templates/ci.yml` carries that `permissions:` block, so uncomment it with the job.
 
 To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and set `dispatch`. Every workflow it names must have `workflow_dispatch:` under `on:`, next to its `push:` trigger. The template skips `baseline` on review events, and the `ai-review` jobs already run only on pull requests, so an approval runs nothing else. A repo with no push-on-main workflow can delete the `pull_request_review` trigger and the job. A PR is usually approved after the checks finish, so the wait is usually short. A dispatched run starts from the tip of `main`, which includes the merged PR and anything merged after it.
 
 ## Add a repo
 
-1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` block as is, including `contents: write`, which the auto-merge step in `ai-review.yml` needs. Without that line the `ai-review / review` check never runs. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
+1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` blocks as they are, including `contents: write` on the `ai-review` job, which the auto-merge step in `ai-review.yml` needs. Without that line the `ai-review / review` check never runs. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
 2. Run the setup script (below) to protect main, enable auto-merge and delete-on-merge, and set the secret.
 3. Open a PR with the two files. The checks are required from then on, so the PR itself shows whether the repo passes the baseline.
 

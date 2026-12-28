@@ -17,18 +17,13 @@ on:
     types: [submitted]
 
 permissions:
-  # write: the review job in ai-review.yml enables auto-merge.
-  contents: write
-  pull-requests: write
-  # write: post-merge-dispatch runs `gh workflow run`.
-  actions: write
-  checks: read
-  statuses: read
+  contents: read
 
 jobs:
   baseline:
     if: ${{ github.event_name != 'pull_request_review' }}
-    uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@main
+    # Pinned to a ci-standards release: its main branch does not reach this repo.
+    uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
 
   # tests:
   #   runs-on: ubuntu-latest
@@ -39,8 +34,15 @@ jobs:
   ai-review:
     needs: [baseline]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@main
-    secrets: inherit
+    permissions:
+      # write: the auto-merge step in ai-review.yml.
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
+    secrets:
+      OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
 
   # GitHub starts no workflows for a merge made with GITHUB_TOKEN, so after
   # Julian approves, this waits for that merge and dispatches the repo's
@@ -48,7 +50,12 @@ jobs:
   # job and the pull_request_review trigger if the repo has no such workflow.
   # post-merge-dispatch:
   #   if: ${{ github.event_name == 'pull_request_review' }}
-  #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@main
+  #   permissions:
+  #     # write: it runs `gh workflow run`.
+  #     actions: write
+  #     pull-requests: read
+  #     contents: read
+  #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
   #   with:
   #     dispatch: build.yml deploy.yml
   #     # Optional: dispatch only when a changed file matches this extended regex.
