@@ -88,6 +88,8 @@ jobs:
           # Shell: by extension, or by shebang for files without one.
           : > "$out/shell.txt"
           while IFS= read -r -d '' f; do
+            # A root file named - would otherwise be read as stdin.
+            [ "$f" = - ] && f=./-
             # Match on the file name only: a dot in a directory is no extension.
             name="${f##*/}"
             case "$name" in

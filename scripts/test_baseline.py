@@ -131,12 +131,13 @@ class DetectFileTypes(unittest.TestCase):
     def test_lint_dash_names(self):
         """A leading dash in a name must not turn it into an option."""
         sh = "#!/bin/sh\necho $1\n"
-        self.commit({"-P.sh": sh, "-run": sh})
+        self.commit({"-": sh, "-P.sh": sh, "-run": sh})
         self.detect()
         result = self.lint_shell()
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(b"In -P.sh line 2", result.stdout)
         self.assertIn(b"In -run line 2", result.stdout)
+        self.assertIn(b"In ./- line 2", result.stdout)
 
     def lint_shell(self):
         """Run the shellcheck step after its downloads, with shfmt stubbed."""
