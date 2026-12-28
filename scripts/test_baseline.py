@@ -139,7 +139,22 @@ class DetectFileTypes(unittest.TestCase):
         self.assertIn(b"In -run line 2", result.stdout)
         self.assertIn(b"In ./- line 2", result.stdout)
 
-    def lint_shell(self):
+    @unittest.skipUnless(shutil.which("shellcheck"), "needs shellcheck")
+    def test_lint_in_a_c_locale(self):
+        """A non-ASCII name must not crash shellcheck on a runner with no UTF-8."""
+        self.commit(
+            {
+                "\u00e9.sh": "#!/bin/sh\necho $1\n",
+                "z.sh": "#!/bin/sh\nunused=1\n",
+            }
+        )
+        self.detect()
+        result = self.lint_shell(LC_ALL="C")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"SC2086", result.stdout)
+        self.assertIn(b"SC2034", result.stdout)
+
+    def lint_shell(self, **extra_env):
         """Run the shellcheck step after its downloads, with shfmt stubbed."""
         step = step_script("shellcheck and shfmt")
         lint = step.split('chmod +x "$RUNNER_TEMP/bin/shfmt"\n')[1]
@@ -149,6 +164,7 @@ class DetectFileTypes(unittest.TestCase):
         env = os.environ | {
             "RUNNER_TEMP": str(self.temp),
             "PATH": f"{self.temp}{os.pathsep}{os.environ['PATH']}",
+            **extra_env,
         }
         script = 'rc=0\nlists="$RUNNER_TEMP/lists"\n' + lint
         return subprocess.run(

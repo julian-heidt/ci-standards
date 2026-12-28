@@ -228,11 +228,12 @@ jobs:
           echo "$SHFMT_SHA256  $RUNNER_TEMP/bin/shfmt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/shfmt"
           # shellcheck crashes when it prints a name that is not valid UTF-8, and
-          # skips the files after it. Its checkstyle format does not crash.
+          # skips the files after it. Its checkstyle format does not crash. A C
+          # locale makes it crash on any non-ASCII name, so set a UTF-8 one.
           LC_ALL=C.UTF-8 grep -zax '.*' "$lists/shell.txt" > "$lists/shell-utf8.txt" || [ $? -eq 1 ]
           LC_ALL=C.UTF-8 grep -zaxv '.*' "$lists/shell.txt" > "$lists/shell-raw.txt" || [ $? -eq 1 ]
-          xargs -0 -r -a "$lists/shell-utf8.txt" shellcheck -- || rc=1
-          xargs -0 -r -a "$lists/shell-raw.txt" shellcheck -f checkstyle -- || rc=1
+          LC_ALL=C.UTF-8 xargs -0 -r -a "$lists/shell-utf8.txt" shellcheck -- || rc=1
+          LC_ALL=C.UTF-8 xargs -0 -r -a "$lists/shell-raw.txt" shellcheck -f checkstyle -- || rc=1
           # shfmt reads .editorconfig. Without one, use two-space indents.
           if [ -f .editorconfig ]; then
             xargs -0 -a "$lists/shell.txt" shfmt -d -- || rc=1
