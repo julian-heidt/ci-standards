@@ -7,10 +7,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
+  contents: read
 
 jobs:
   baseline:
@@ -19,5 +16,12 @@ jobs:
   ai-review:
     needs: baseline
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      # write: the auto-merge step in ai-review.yml.
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
     uses: ./.github/workflows/ai-review.yml
-    secrets: inherit
+    secrets:
+      OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
