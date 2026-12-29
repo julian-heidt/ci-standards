@@ -7,11 +7,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).with_name("prove_tests.py")
+WORKFLOW = SCRIPT.parents[1] / ".github" / "workflows" / "prove-tests.yml"
 PYTHON = f'"{Path(sys.executable).as_posix()}"'
 UNITTEST = f"{PYTHON} -m unittest"
 PYTEST = f"{PYTHON} -m pytest"
@@ -320,6 +322,51 @@ class Output(unittest.TestCase):
             self.assertTrue(support(path, tests), path)
         for path in ("calc.py", "config.yaml", "pkg/core.py", "other/conftest.py"):
             self.assertFalse(support(path, tests), path)
+
+
+@unittest.skipIf(sys.platform == "win32", "needs the runner's bash")
+class WorkflowTitle(unittest.TestCase):
+    """The step of prove-tests.yml that picks the pull requests to check."""
+
+    def proves(self, title):
+        step = WORKFLOW.read_text(encoding="utf-8").split("- name: Title kind\n")[1]
+        script = textwrap.dedent(step.split("run: |\n")[1].split("\n      - ")[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            output.touch()
+            subprocess.run(
+                ["bash", "-e", "-c", script],
+                env=os.environ | {"TITLE": title, "GITHUB_OUTPUT": str(output)},
+                check=True,
+                capture_output=True,
+            )
+            return output.read_text(encoding="utf-8") == "prove=true\n"
+
+    def test_fix_and_feat_are_checked(self):
+        for title in (
+            "fix: x",
+            "feat: x",
+            "fix(hooks): x",
+            "feat(api)!: x",
+            "fix!: x",
+            "Fix: x",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(self.proves(title))
+
+    def test_other_kinds_are_not(self):
+        for title in (
+            "chore: x",
+            "refactor(fix): x",
+            "test: feat: x",
+            "fixture: x",
+            "feature: x",
+            "fix the thing",
+            'x"; echo prove=true >> "$GITHUB_OUTPUT"; "',
+            "$(echo fix): x",
+        ):
+            with self.subTest(title=title):
+                self.assertFalse(self.proves(title))
 
 
 if __name__ == "__main__":
