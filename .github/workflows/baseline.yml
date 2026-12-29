@@ -324,7 +324,7 @@ jobs:
           fi
           printf 'PR title: "%s"\n' "$PR_TITLE" >&2
           echo "It does not start with a kind of change." >&2
-          printf 'Start it with one of fix, feat, refactor, docs, chore, for example "chore: %s".\n' "$PR_TITLE" >&2
+          printf 'Start it with one of fix, feat, refactor, docs, chore, for example "fix: %s".\n' "$PR_TITLE" >&2
           echo 'Change it with: gh pr edit <number> --title "chore: ..."' >&2
           echo 'Then push again, because a new title alone does not rerun this check. An empty commit is enough: git commit --allow-empty -m "chore: rerun checks"' >&2
           exit 1

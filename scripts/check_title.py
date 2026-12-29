@@ -33,7 +33,7 @@ def main() -> int:
     print(f'PR title: "{title}"', file=sys.stderr)
     print("It does not start with a kind of change.", file=sys.stderr)
     print(
-        f'Start it with one of {", ".join(KINDS)}, for example "chore: {title}".',
+        f'Start it with one of {", ".join(KINDS)}, for example "fix: {title}".',
         file=sys.stderr,
     )
     print('Change it with: gh pr edit <number> --title "chore: ..."', file=sys.stderr)

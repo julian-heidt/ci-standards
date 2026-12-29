@@ -14,7 +14,7 @@ REJECTED_TITLE = "Remove CODEOWNERS"
 REJECTED_OUTPUT = """\
 PR title: "Remove CODEOWNERS"
 It does not start with a kind of change.
-Start it with one of fix, feat, refactor, docs, chore, for example "chore: Remove CODEOWNERS".
+Start it with one of fix, feat, refactor, docs, chore, for example "fix: Remove CODEOWNERS".
 Change it with: gh pr edit <number> --title "chore: ..."
 Then push again, because a new title alone does not rerun this check. An empty commit is enough: git commit --allow-empty -m "chore: rerun checks"
 """
@@ -157,7 +157,7 @@ class RejectedTitles(unittest.TestCase):
         result = run_check('Run $(whoami) "x"')
         self.assertEqual(result.returncode, 1)
         self.assertIn('PR title: "Run $(whoami) "x""', result.stderr)
-        self.assertIn('for example "chore: Run $(whoami) "x"".', result.stderr)
+        self.assertIn('for example "fix: Run $(whoami) "x"".', result.stderr)
 
 
 class InlineCopyMatchesScript(unittest.TestCase):
