@@ -18,8 +18,10 @@ on:
         type: string
       install-command:
         description: >-
-          Installs what the tests need. Do not install the package under test
-          without -e, or its installed copy can be imported for the base branch's.
+          Installs the dependencies the tests need. Do not install the package
+          under test, also not with -e: the installed copy can be imported while
+          the base branch runs. The check already imports from the checkout's
+          root and src/.
         default: ""
         type: string
       python-version:

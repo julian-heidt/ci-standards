@@ -26,6 +26,7 @@ TEST_DIRS = {"test", "tests"}
 FIXTURE_DIRS = {"fixtures", "testdata", "test_data"}
 IMPORT_ERRORS = ("ImportError", "ModuleNotFoundError")
 KINDS = {"FAIL": "failed", "FAILED": "failed", "ERROR": "error"}
+TIMEOUT = 300  # seconds for one test file
 
 
 class Failure(Exception):
@@ -137,26 +138,30 @@ def split_command(text):
 
 
 def ran_a_test(code, output):
-    """False when a run had no test, or skipped every one."""
+    """False when a run had no test, or every one was skipped or expected to fail."""
     if code:
         return code != 5  # "no tests" for pytest, and for unittest from 3.12
     ran = re.search(r"^Ran (\d+) tests?", output, re.MULTILINE)
     if ran:  # unittest
-        skipped = re.search(r"^OK \(skipped=(\d+)", output, re.MULTILINE)
-        return int(ran[1]) > int(skipped[1] if skipped else 0)
+        result = re.search(r"^OK \((.*)\)", output, re.MULTILINE)
+        idle = re.findall(
+            r"(?:skipped|expected failures)=(\d+)", result[1] if result else ""
+        )
+        return int(ran[1]) > sum(map(int, idle))
     totals = output.rstrip().rpartition("\n")[2]  # pytest
-    passed = re.search(r"\d+ (passed|xfailed|xpassed)", totals)
-    return " skipped" not in totals or bool(passed)
+    passed = re.search(r"\d+ (passed|xpassed)", totals)
+    return bool(passed) or not re.search(r"\d+ (skipped|xfailed)", totals)
 
 
 def run(command, path, tree, root):
     """Run one test file in tree. Return the exit code, output and whether it ran."""
-    # Imports must come from tree, also when the PR checkout is installed in
-    # editable mode or is on PYTHONPATH. The file's own directory is where
-    # "unittest <file>" would otherwise miss a helper beside it.
-    paths = [str(tree), str((tree / path).parent)]
-    # A src that is a package is imported as src.x. Its modules on the path
-    # would shadow the standard library.
+    # Imports must come from tree, also when the PR checkout is on PYTHONPATH.
+    paths = [str(tree)]
+    # "unittest <file>" would miss a helper beside the file. In a package the
+    # import is relative, and its modules must not shadow the standard library.
+    if not (tree / path).with_name("__init__.py").exists():
+        paths.append(str((tree / path).parent))
+    # A src that is a package is imported as src.x, for the same reason.
     if not (tree / "src" / "__init__.py").exists():
         paths.append(str(tree / "src"))
     for entry in filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)):
@@ -182,6 +187,7 @@ def run(command, path, tree, root):
         encoding="utf-8",
         errors="replace",
         check=False,
+        timeout=TIMEOUT,
     )
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     return result.returncode, output, ran_a_test(result.returncode, output)
@@ -311,9 +317,16 @@ def prove(base, command_text):
             "make a test fail on the base branch with an assertion.",
         )
     if not proof:
+        idle = [path for path, (_, _, any_test) in before.items() if not any_test]
         verb = "passes" if len(ran) == 1 else "pass"
+        found = f"{', '.join(ran)} {verb} on {base} without your change."
+        if idle:
+            found = (
+                f"{', '.join(idle)} ran no test on {base}: none was found, or all "
+                "were skipped or expected to fail. No other test file fails there."
+            )
         raise Failure(
-            f"{', '.join(ran)} {verb} on {base} without your change.",
+            found,
             "this does not prove the change, because the same tests would still "
             "pass if the bug came back.",
             "make a test reproduce the bug.",
@@ -352,11 +365,18 @@ def main(argv=None):
             "fix the git error. If the base ref is missing, fetch it with full "
             "history (fetch-depth: 0 in CI)."
         )
+    except subprocess.TimeoutExpired as error:
+        found = (
+            f"{shlex.join(map(str, error.cmd))} did not finish in {error.timeout} "
+            "seconds."
+        )
+        why = "a run that never ends proves nothing."
+        todo = "make the test end, and fail by assertion where the bug would hang."
     except (OSError, ValueError) as error:
         found = f"{type(error).__name__}: {error}"
         why = "the check could not run, so it proved nothing."
         todo = "fix what the error names."
-    script = Path(sys.argv[0]).as_posix()
+    script = shlex.quote(Path(sys.argv[0]).as_posix())
     print(
         f"\nFAILED\nFound: {found}\nWhy it matters: {why}\nWhat to do: {todo}\n"
         f"Run again: python {script} --base {shlex.quote(args.base)} "

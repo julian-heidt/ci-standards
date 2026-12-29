@@ -324,6 +324,79 @@ class Verdicts(Repo):
         self.assertEqual(code, 1, output)
         self.assertIn("--base 'no$pe' --test-command 'python -m $x'", output)
 
+    def test_package_modules_do_not_shadow_the_standard_library(self):
+        self.commit(
+            {
+                "calc.py": FIXED,
+                "pkg/__init__.py": "",
+                "pkg/logging.py": "X = 1\n",
+                "pkg/test_calc.py": case(
+                    "self.assertEqual(calc.add(2, 2), 4 + logging.NOTSET)",
+                    "import logging\nimport calc",
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 0, output)
+
+    def test_expected_failure_is_not_proof(self):
+        body = case("self.assertEqual(double(2), 5)", "from calc import double")
+        self.commit(
+            {
+                "calc.py": FIXED + "\n\ndef double(a):\n    return a * 2\n",
+                "tests/test_calc.py": body.replace(
+                    "    def test_add",
+                    "    @unittest.expectedFailure\n    def test_add",
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("nothing tests calc.py", output)
+
+    def test_skipped_on_base_is_not_called_passing(self):
+        body = case("self.assertEqual(calc.double(2), 4)")
+        self.commit(
+            {
+                "calc.py": FIXED + "\n\ndef double(a):\n    return a * 2\n",
+                "tests/test_calc.py": body.replace(
+                    "class Add",
+                    "@unittest.skipUnless(hasattr(calc, 'double'), 'no')\nclass Add",
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("ran no test on main", output)
+        self.assertNotIn("passes on main", output)
+
+    def test_hang_on_base_is_explained(self):
+        hangs = case("self.assertEqual(calc.add(2, 2), 4)")
+        # A sleep, not a loop, so a lost timeout fails this test and does not hang it.
+        hangs += "\n\nimport time\n\nif calc.add(2, 2) != 4:\n    time.sleep(30)\n"
+        self.commit({"calc.py": FIXED, "tests/test_calc.py": hangs})
+        prove_tests = load()
+        output = io.StringIO()
+        with (
+            contextlib.chdir(self.repo),
+            contextlib.redirect_stdout(output),
+            mock.patch.object(prove_tests, "TIMEOUT", 5, create=True),
+        ):
+            code = prove_tests.main(["--base", "main", "--test-command", UNITTEST])
+        self.assertEqual(code, 1, output.getvalue())
+        self.assertIn("did not finish in 5 seconds", output.getvalue())
+        self.assertIn("Run again:", output.getvalue())
+        self.assertEqual(self.worktrees(), 1)
+
+    def test_run_again_quotes_the_script_path(self):
+        spaced = self.repo.parent / "a b" / "prove_tests.py"
+        spaced.parent.mkdir()
+        spaced.write_bytes(SCRIPT.read_bytes())
+        with mock.patch(f"{__name__}.SCRIPT", spaced):
+            code, output = self.prove(base="nope")
+        self.assertEqual(code, 1, output)
+        self.assertIn("a b/prove_tests.py' --base nope", output)
+
     def test_worktree_removed_after_a_crash(self):
         self.commit({"calc.py": FIXED, "tests/test_calc.py": PROVES})
         prove_tests = load()
