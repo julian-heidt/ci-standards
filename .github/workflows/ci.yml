@@ -24,6 +24,13 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -v
 
+  prove:
+    uses: ./.github/workflows/prove-tests.yml
+    with:
+      test-command: python -m unittest
+    permissions:
+      contents: read
+
   ai-review:
     needs: [baseline, tests]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -31,8 +38,4 @@ jobs:
       # write: the auto-merge step in ai-review.yml.
       contents: write
       pull-requests: write
-      checks: read
-      statuses: read
     uses: ./.github/workflows/ai-review.yml
-    secrets:
-      OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}

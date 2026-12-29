@@ -1,0 +1,104 @@
+name: prove-tests
+
+# Reusable workflow. On a fix or feat pull request, the changed Python test files
+# must pass with the change and at least one must fail on the base branch
+# (scripts/prove_tests.py). Any other title kind ends green without running.
+#
+# The caller's pull_request trigger needs `edited` in its types. Without it, a
+# title changed to fix or feat starts no new run, and a re-run keeps the old one.
+
+on:
+  workflow_call:
+    inputs:
+      test-command:
+        description: >-
+          Runs one test file, which is appended to it, such as
+          "python -m pytest" or "python -m unittest".
+        required: true
+        type: string
+      install-command:
+        description: >-
+          Installs the dependencies the tests need. Do not install the package
+          under test, also not with -e: the installed copy can be imported while
+          the base branch runs. The check already imports from the checkout's
+          root and src/.
+        default: ""
+        type: string
+      python-version:
+        description: Python version for actions/setup-python.
+        default: "3.x"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    name: prove
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Runs the PR's code, so it gets no write token and no secrets.
+    permissions:
+      contents: read
+    steps:
+      # A step decides, not the job's `if`, so the job ends green for every kind.
+      - name: Title kind
+        id: title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          shopt -s nocasematch
+          if [[ $TITLE =~ ^(fix|feat)(\([^()]*\))?!?: ]]; then
+            echo "prove=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not a fix or feat pull request, so there is nothing to prove."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.title.outputs.prove == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The caller's checkout has no script. These are this workflow's own
+      # repository and commit, not the caller's:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#example-usage-of-job-context-workflow-identity
+      - uses: actions/checkout@v7
+        if: steps.title.outputs.prove == 'true'
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-standards
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        if: steps.title.outputs.prove == 'true'
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install
+        if: steps.title.outputs.prove == 'true' && inputs.install-command != ''
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: bash -eo pipefail -c "$INSTALL_COMMAND"
+
+      - name: Prove the tests
+        id: prove
+        if: steps.title.outputs.prove == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: >-
+          python .ci-standards/scripts/prove_tests.py
+          --base "origin/$BASE_REF" --test-command "$TEST_COMMAND"
+
+      - name: How to repeat this on your machine
+        if: failure() && steps.prove.outcome == 'failure'
+        env:
+          SOURCE: ${{ github.server_url }}/${{ job.workflow_repository }}
+          COMMIT: ${{ job.workflow_sha }}
+        run: |
+          echo "The \"Run again\" command above needs the script. In your checkout, run first:"
+          echo "  git clone $SOURCE .ci-standards"
+          echo "  git -C .ci-standards checkout $COMMIT"
