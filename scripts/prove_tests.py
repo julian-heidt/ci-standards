@@ -121,6 +121,13 @@ def split_command(text):
     # The full path, because Windows looks beside the running python before
     # PATH, and a path such as .venv/bin/python is not in the base worktree.
     words[0] = os.path.abspath(found)
+    if {"unittest", "discover"} <= set(words):
+        raise Failure(
+            f"the test command {text!r} uses unittest discover.",
+            "each changed test file is appended to the command, and discover "
+            "cannot take a file.",
+            'use "python -m unittest".',
+        )
     return words
 
 

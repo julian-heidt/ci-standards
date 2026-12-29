@@ -215,6 +215,13 @@ class Verdicts(Repo):
         self.assertEqual(code, 0, output)
         self.assertRegex(output, r"failed +test_add")
 
+    def test_unittest_discover_is_refused(self):
+        self.commit({"calc.py": FIXED, "tests/test_calc.py": PROVES})
+        code, output = self.prove(f"{UNITTEST} discover -s tests")
+        self.assertEqual(code, 1, output)
+        self.assertIn('use "python -m unittest"', output)
+        self.assertNotIn("fails with your change", output)
+
     def test_unknown_base(self):
         code, output = self.prove(base="nope")
         self.assertEqual(code, 1, output)
