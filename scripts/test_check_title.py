@@ -1,6 +1,8 @@
 """Tests for check_title.py. Run: python scripts/test_check_title.py"""
 
+import importlib.util
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -14,7 +16,55 @@ PR title: "Remove CODEOWNERS"
 It does not start with a kind of change.
 Start it with one of fix, feat, refactor, docs, chore, for example "chore: Remove CODEOWNERS".
 Change it with: gh pr edit <number> --title "chore: ..."
+Then push again, because a new title alone does not rerun this check. An empty commit is enough: git commit --allow-empty -m "chore: rerun checks"
 """
+
+
+_spec = importlib.util.spec_from_file_location("check_title", SCRIPT)
+check_title = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_title)
+
+WORKFLOW = SCRIPT.parent.parent / ".github" / "workflows" / "baseline.yml"
+STEP = "      - name: PR title names the kind of change"
+RUN_INDENT = " " * 10
+MESSAGE = re.compile(
+    r"""^\s*(echo|printf) (["'])(?P<fmt>.*)\2(?: "\$PR_TITLE")? >&2$"""
+)
+
+
+def inline_step():
+    """Read the inline step's run block from baseline.yml.
+
+    Returns (pattern, messages before the pattern, messages after it). Each
+    message is (command, format string) as written in the bash.
+    """
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    run = lines.index("        run: |", lines.index(STEP))
+    body = []
+    for line in lines[run + 1 :]:
+        if line.strip() and not line.startswith(RUN_INDENT):
+            break
+        body.append(line[len(RUN_INDENT) :])
+    pattern = None
+    empty, rejected = [], []
+    for line in body:
+        found = re.match(r"pattern='(.*)'$", line.strip())
+        if found:
+            pattern = found.group(1)
+            continue
+        found = MESSAGE.match(line)
+        if found:
+            message = (found.group(1), found.group("fmt"))
+            (rejected if pattern is not None else empty).append(message)
+    return pattern, empty, rejected
+
+
+def render(message, title):
+    """The text the bash message prints for a title, as the script should print it."""
+    command, fmt = message
+    if command == "printf":
+        return fmt.replace("%s", title).replace("\\n", "\n")
+    return fmt + "\n"
 
 
 def run_check(title=None):
@@ -96,6 +146,28 @@ class RejectedTitles(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('PR title: "Run $(whoami) "x""', result.stderr)
         self.assertIn('for example "chore: Run $(whoami) "x"".', result.stderr)
+
+
+class InlineCopyMatchesScript(unittest.TestCase):
+    """The step in baseline.yml repeats the rule. It must agree with check_title.py."""
+
+    def test_pattern_matches(self):
+        pattern, _, _ = inline_step()
+        inline = pattern.replace("[^[:space:]]", r"\S").lstrip("^")
+        script = check_title.PATTERN.pattern.replace("(?:", "(")
+        self.assertEqual(inline, script)
+
+    def test_empty_title_message_matches(self):
+        _, empty, _ = inline_step()
+        expected = "".join(render(m, "") for m in empty)
+        self.assertEqual(run_check("").stderr, expected)
+
+    def test_rejected_title_messages_match(self):
+        _, _, rejected = inline_step()
+        for title in (REJECTED_TITLE, 'Run $(whoami) "x"'):
+            with self.subTest(title=title):
+                expected = "".join(render(m, title) for m in rejected)
+                self.assertEqual(run_check(title).stderr, expected)
 
 
 if __name__ == "__main__":

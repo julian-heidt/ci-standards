@@ -33,6 +33,11 @@ def main() -> int:
         file=sys.stderr,
     )
     print('Change it with: gh pr edit <number> --title "chore: ..."', file=sys.stderr)
+    print(
+        "Then push again, because a new title alone does not rerun this check. "
+        'An empty commit is enough: git commit --allow-empty -m "chore: rerun checks"',
+        file=sys.stderr,
+    )
     return 1
 
 
