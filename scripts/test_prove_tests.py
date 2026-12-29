@@ -159,6 +159,7 @@ class Verdicts(Repo):
         code, output = self.prove()
         self.assertEqual(code, 1, output)
         self.assertIn("tests/test_calc.py ran no tests", output)
+        self.assertNotIn("with no new or changed test", output)
         self.assert_explained(output)
 
     def test_import_error_is_weaker_proof(self):
@@ -230,6 +231,99 @@ class Verdicts(Repo):
         self.assertIn("git merge-base nope HEAD", output)
         self.assertIn("Run again:", output)
 
+    def test_code_in_a_directory_named_test_needs_a_test(self):
+        self.commit({"pkg/test/client.py": FIXED})
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("pkg/test/client.py changed with no new or changed test", output)
+
+    def test_run_that_names_no_failed_test_is_not_proof(self):
+        dies = "import os\nimport calc\n\nif calc.add(2, 2) != 4:\n    os._exit(3)"
+        self.commit(
+            {
+                "calc.py": FIXED,
+                "tests/test_calc.py": case("self.assertTrue(True)", dies),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("exit 3", output)
+        self.assert_explained(output)
+
+    def test_file_git_does_not_track_is_not_proof(self):
+        """The base has no untracked file, so a test that needs one fails there."""
+        self.commit({".gitignore": "__pycache__/\ngenerated.py\n"})
+        self.write({"generated.py": "X = 1\n"})
+        self.commit(
+            {
+                "calc.py": FIXED,
+                "tests/test_calc.py": case(
+                    "self.assertTrue(generated.X)", "import generated"
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("git does not track", output)
+        self.assert_explained(output)
+        self.assertEqual(self.worktrees(), 1)
+
+    def test_helper_beside_a_unittest_file_imports(self):
+        self.commit(
+            {
+                "calc.py": FIXED,
+                "tests/helper.py": "TWO = 2\n",
+                "tests/test_calc.py": case(
+                    "self.assertEqual(calc.add(TWO, TWO), 4)",
+                    "import calc\nfrom helper import TWO",
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"failed +test_add")
+
+    def test_src_package_does_not_shadow_the_standard_library(self):
+        self.commit(
+            {
+                "calc.py": FIXED,
+                "src/__init__.py": "",
+                "src/calendar.py": "X = 1\n",
+                "tests/test_calc.py": case(
+                    "self.assertEqual(calc.add(2, 2), 4 * calendar.isleap(2028))",
+                    "import calendar\nimport calc",
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 0, output)
+
+    def test_skipped_tests_are_not_proof(self):
+        body = case("self.assertEqual(double(2), 4)", "from calc import double")
+        self.commit(
+            {
+                "calc.py": FIXED + "\n\ndef double(a):\n    return a * 2\n",
+                "tests/test_calc.py": body.replace(
+                    "class Add", "@unittest.skip('no')\nclass Add"
+                ),
+            }
+        )
+        code, output = self.prove()
+        self.assertEqual(code, 1, output)
+        self.assertIn("skipped", output)
+
+    def test_unreadable_command_is_explained(self):
+        self.commit({"calc.py": FIXED, "tests/test_calc.py": PROVES})
+        code, output = self.prove('python -m "unittest')
+        self.assertEqual(code, 1, output)
+        self.assertIn("Run again:", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_run_again_line_is_safe_to_paste(self):
+        code, output = self.prove("python -m $x", base="no$pe")
+        self.assertEqual(code, 1, output)
+        self.assertIn("--base 'no$pe' --test-command 'python -m $x'", output)
+
     def test_worktree_removed_after_a_crash(self):
         self.commit({"calc.py": FIXED, "tests/test_calc.py": PROVES})
         prove_tests = load()
@@ -269,6 +363,18 @@ class Pytest(Repo):
         self.assertRegex(output, r"failed +tests/test_calc\.py::test_add")
         self.assertNotIn("Weaker proof", output)
 
+    def test_all_skipped_is_not_proof(self):
+        self.commit(
+            {
+                "calc.py": FIXED + "\n\ndef double(a):\n    return a * 2\n",
+                "test_double.py": "import pytest\n\nfrom calc import double\n\n\n"
+                "@pytest.mark.skip\ndef test_double():\n    assert double(2) == 4\n",
+            }
+        )
+        code, output = self.prove(PYTEST)
+        self.assertEqual(code, 1, output)
+        self.assertIn("skipped", output)
+
     def test_one_file_that_cannot_import_does_not_hide_another(self):
         self.commit(
             {
@@ -297,6 +403,8 @@ class Output(unittest.TestCase):
             "FAILED tests/test_a.py::test_y - ModuleNotFoundError: No module\n"
             "ERROR tests/test_a.py::test_z - ValueError: boom\n"
             "ERROR tests/test_b.py\n"
+            "SUBFAILED(i=0) tests/test_c.py::T::test_s - AssertionError: 0 != 9\n"
+            "SUBFAILED(i=1) tests/test_c.py::T::test_s - AssertionError: 1 != 9\n"
             "========= 2 failed, 2 errors in 0.1s ==========\n"
         )
         self.assertEqual(
@@ -306,6 +414,7 @@ class Output(unittest.TestCase):
                 ("import error", "tests/test_a.py::test_y"),
                 ("error", "tests/test_a.py::test_z"),
                 ("import error", "tests/test_b.py"),
+                ("failed", "tests/test_c.py::T::test_s"),
             ],
         )
 
@@ -367,6 +476,22 @@ class WorkflowTitle(unittest.TestCase):
         ):
             with self.subTest(title=title):
                 self.assertFalse(self.proves(title))
+
+    def test_repeat_step_checks_out_the_pinned_script(self):
+        step = WORKFLOW.read_text(encoding="utf-8").split(
+            "- name: How to repeat this on your machine\n"
+        )[1]
+        script = textwrap.dedent(step.split("run: |\n")[1])
+        env = {"SOURCE": "https://example.test/o/r", "COMMIT": "abc123"}
+        output = subprocess.run(
+            ["bash", "-e", "-c", script],
+            env=os.environ | env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn("git clone https://example.test/o/r .ci-standards", output)
+        self.assertIn("git -C .ci-standards checkout abc123", output)
 
 
 if __name__ == "__main__":

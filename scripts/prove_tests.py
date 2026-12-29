@@ -3,11 +3,11 @@
 Run from the pull request's checkout:
     python scripts/prove_tests.py --base origin/main --test-command "python -m pytest"
 
-Each new or changed test file runs on the checkout, where it must pass, and in a
-temporary worktree of the merge base that gets only the test files, their
-conftest.py and fixtures. There at least one test must fail. Test files are
-appended to the command one at a time, so it must accept a file path, as pytest
-and unittest do.
+Each new or changed test file runs on the checkout and in a clean worktree with
+the change, where it must pass, and in a clean worktree of the merge base that
+gets only the test files, their conftest.py and fixtures. There at least one
+test must fail. Test files are appended to the command one at a time, so it must
+accept a file path, as pytest and unittest do.
 """
 
 import argparse
@@ -51,14 +51,12 @@ def is_test(path):
 
 
 def is_code(path):
-    """True for Python that is not a test or something only tests use."""
+    """True for Python that is neither a test file nor a conftest.py.
+
+    A directory named test or fixtures can hold product code, so it counts.
+    """
     path = PurePosixPath(path)
-    return (
-        path.suffix == ".py"
-        and not is_test(path)
-        and path.name != "conftest.py"
-        and not (TEST_DIRS | FIXTURE_DIRS) & set(path.parts[:-1])
-    )
+    return path.suffix == ".py" and not is_test(path) and path.name != "conftest.py"
 
 
 def is_support(path, tests):
@@ -85,7 +83,10 @@ def problems(output):
     # pytest. Only its summary, because captured log lines also start with ERROR.
     summary = output.partition(" short test summary info ")[2]
     for word, name, why in re.findall(
-        r"^(FAILED|ERROR) (.+?)(?: - (.*))?$", summary, re.MULTILINE
+        # pytest 9 reports a failed subtest only as SUBFAILED(...).
+        r"^(?:SUB)?(FAILED|ERROR)(?:[\[(].*?[\])])? (\S.*?)(?: - (.*))?$",
+        summary,
+        re.MULTILINE,
     ):
         not_collected = word == "ERROR" and "::" not in name
         imported = not_collected or why.startswith(IMPORT_ERRORS)
@@ -101,11 +102,15 @@ def problems(output):
                 raised and raised[-1] in IMPORT_ERRORS
             )
             found.append(("import error" if imported else KINDS[word], name))
-    return found
+    return list(dict.fromkeys(found))
 
 
 def listed(found):
     return "\n".join(f"  {kind:<13} {name}" for kind, name in found)
+
+
+def tail(output):
+    return "\n".join(output.rstrip().splitlines()[-40:])
 
 
 def split_command(text):
@@ -131,11 +136,29 @@ def split_command(text):
     return words
 
 
+def ran_a_test(code, output):
+    """False when a run had no test, or skipped every one."""
+    if code:
+        return code != 5  # "no tests" for pytest, and for unittest from 3.12
+    ran = re.search(r"^Ran (\d+) tests?", output, re.MULTILINE)
+    if ran:  # unittest
+        skipped = re.search(r"^OK \(skipped=(\d+)", output, re.MULTILINE)
+        return int(ran[1]) > int(skipped[1] if skipped else 0)
+    totals = output.rstrip().rpartition("\n")[2]  # pytest
+    passed = re.search(r"\d+ (passed|xfailed|xpassed)", totals)
+    return " skipped" not in totals or bool(passed)
+
+
 def run(command, path, tree, root):
     """Run one test file in tree. Return the exit code, output and whether it ran."""
     # Imports must come from tree, also when the PR checkout is installed in
-    # editable mode or is on PYTHONPATH.
-    paths = [str(tree), str(tree / "src")]
+    # editable mode or is on PYTHONPATH. The file's own directory is where
+    # "unittest <file>" would otherwise miss a helper beside it.
+    paths = [str(tree), str((tree / path).parent)]
+    # A src that is a package is imported as src.x. Its modules on the path
+    # would shadow the standard library.
+    if not (tree / "src" / "__init__.py").exists():
+        paths.append(str(tree / "src"))
     for entry in filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)):
         full = Path(entry).resolve()
         inside = full.is_relative_to(root)
@@ -161,10 +184,7 @@ def run(command, path, tree, root):
         check=False,
     )
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
-    # Exit 5 is "no tests" for pytest, and for unittest from Python 3.12.
-    ran_none = re.search(r"^Ran 0 tests", output, re.MULTILINE)
-    empty = result.returncode == 5 or (result.returncode == 0 and ran_none)
-    return result.returncode, output, not empty
+    return result.returncode, output, ran_a_test(result.returncode, output)
 
 
 def check_checkout(command, tests, root):
@@ -176,9 +196,8 @@ def check_checkout(command, tests, root):
             continue
         ran.append(path)
         if code:
-            tail = "\n".join(output.rstrip().splitlines()[-40:])
             names = listed(problems(output)) or f"  the run exited {code}"
-            broken.append((path, f"{path}\n{names}\n\n{tail}"))
+            broken.append((path, f"{path}\n{names}\n\n{tail(output)}"))
     if broken:
         files = ", ".join(path for path, _ in broken)
         details = "\n\n".join(text for _, text in broken)
@@ -191,25 +210,21 @@ def check_checkout(command, tests, root):
     return ran
 
 
-def run_on_base(command, tests, copies, root, merge_base):
-    """Run the tests on the merge base. Return {file: tests that failed there}."""
+def run_clean(command, tests, root, merge_base, copies, removed=()):
+    """Run tests in a new worktree of merge_base, after copying in the checkout's
+    copies and deleting removed. Return {file: (code, output, whether it ran)}."""
     temp = Path(tempfile.mkdtemp(prefix="prove-tests-"))
     tree = temp / "base"
     try:
         git(root, "worktree", "add", "--quiet", "--detach", str(tree), merge_base)
+        for path in removed:
+            if (tree / path).is_file():
+                (tree / path).unlink()
         for path in copies:
-            (tree / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(root / path, tree / path)
-        proof = {}
-        for path in tests:
-            code, output, any_test = run(command, path, tree, root)
-            if code == 0 or not any_test:
-                continue
-            found = problems(output)
-            if "ImportError while loading conftest" in output:
-                found = [("import error", f"{path} (conftest.py did not import)")]
-            proof[path] = found or [(f"exit {code}", f"{path} (no test named)")]
-        return proof
+            if (root / path).is_file():  # a submodule is a directory
+                (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(root / path, tree / path)
+        return {path: run(command, path, tree, root) for path in tests}
     finally:
         subprocess.run(
             ["git", "worktree", "remove", "--force", str(tree)],
@@ -229,6 +244,7 @@ def prove(base, command_text):
     ).split("\0")
     changed = dict(zip(fields[1::2], fields[0::2]))
     present = [path for path, status in changed.items() if status != "D"]
+    removed = [path for path, status in changed.items() if status == "D"]
     tests = sorted(filter(is_test, present))
     code_files = ", ".join(sorted(filter(is_code, changed)))
 
@@ -241,19 +257,59 @@ def prove(base, command_text):
         if not code_files:
             print(f"Nothing to prove: no Python code or test to run against {base}.")
             return
-        found = f"{code_files} changed with no new or changed test."
-        todo = "add a test that fails without your change."
         if tests:
-            found = f"{', '.join(tests)} ran no tests with {command_text!r}. {found}"
-            todo = f"{todo} Check that --test-command can find it."
+            found = (
+                f"{', '.join(tests)} ran no tests with {command_text!r}, or skipped "
+                f"them all, so nothing tests {code_files}."
+            )
+            todo = "make --test-command run a test that is not skipped."
+        else:
+            found = f"{code_files} changed with no new or changed test."
+            todo = "add a test that fails without your change."
         untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
         for path in filter(is_test, untracked.split("\0")):
             todo += f" Git does not track {path}, so run: git add {path}"
         raise Failure(found, "nothing shows that the change does anything.", todo)
 
+    # The base has only what git knows. A test that needs more would fail there
+    # for that reason, so the change itself has to pass under the same terms.
+    print("Running with your change in a clean checkout.", flush=True)
+    clean = run_clean(command, ran, root, merge_base, present, removed)
+    dirty = {path: out for path, (code, out, any_) in clean.items() if code or not any_}
+    if dirty:
+        raise Failure(
+            f"{', '.join(dirty)} passes in your checkout and not in a clean one with "
+            "the same change, so it needs something git does not track.\n\n"
+            + "\n\n".join(map(tail, dirty.values())),
+            "the base branch runs in a clean checkout too, so a failure there would "
+            "prove nothing.",
+            "git add each file the test needs, or make the test create it.",
+        )
+
     support = [path for path in present if is_support(path, tests)]
     print(f"Running on {base} at {merge_base[:10]}, without your change.", flush=True)
-    proof = run_on_base(command, ran, {*tests, *support}, root, merge_base)
+    before = run_clean(command, ran, root, merge_base, {*tests, *support})
+    proof, unnamed = {}, []
+    for path, (code, output, any_test) in before.items():
+        if code == 0 or not any_test:
+            continue
+        found = problems(output)
+        if "ImportError while loading conftest" in output:
+            found = [("import error", f"{path} (conftest.py did not import)")]
+        if found:
+            proof[path] = found
+        else:
+            unnamed.append(
+                f"{path} ended with exit {code} on {base} and named no failed "
+                f"test.\n\n{tail(output)}"
+            )
+    if not proof and unnamed:
+        raise Failure(
+            "\n\n".join(unnamed),
+            "a run that stops without naming a test may have stopped for a reason "
+            "that has nothing to do with the change.",
+            "make a test fail on the base branch with an assertion.",
+        )
     if not proof:
         verb = "passes" if len(ran) == 1 else "pass"
         raise Failure(
@@ -266,12 +322,16 @@ def prove(base, command_text):
     for path, found in proof.items():
         print(f"{path}\n{listed(found)}")
     kinds = {kind for found in proof.values() for kind, _ in found}
-    if not kinds & {"failed", "error"}:
-        reason = "only errored on import" if "import error" in kinds else "named none"
+    if kinds == {"import error"}:
         print(
-            f"Weaker proof: on {base} the tests {reason}. A failed assertion would "
-            "show that the behavior changed."
+            f"Weaker proof: on {base} the tests only errored on import. A failed "
+            "assertion would show that the behavior changed."
         )
+
+
+def paste(text):
+    """Quote text for a shell, with double quotes where those are safe."""
+    return shlex.quote(text) if set('"$`') & set(text) else f'"{text}"'
 
 
 def main(argv=None):
@@ -292,12 +352,15 @@ def main(argv=None):
             "fix the git error. If the base ref is missing, fetch it with full "
             "history (fetch-depth: 0 in CI)."
         )
-    quoted = args.test_command
-    quoted = shlex.quote(quoted) if '"' in quoted else f'"{quoted}"'
+    except (OSError, ValueError) as error:
+        found = f"{type(error).__name__}: {error}"
+        why = "the check could not run, so it proved nothing."
+        todo = "fix what the error names."
     script = Path(sys.argv[0]).as_posix()
     print(
         f"\nFAILED\nFound: {found}\nWhy it matters: {why}\nWhat to do: {todo}\n"
-        f"Run again: python {script} --base {args.base} --test-command {quoted}"
+        f"Run again: python {script} --base {shlex.quote(args.base)} "
+        f"--test-command {paste(args.test_command)}"
     )
     return 1
 

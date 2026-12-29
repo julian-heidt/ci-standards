@@ -17,7 +17,9 @@ on:
         required: true
         type: string
       install-command:
-        description: Installs what the tests need.
+        description: >-
+          Installs what the tests need. Do not install the package under test
+          without -e, or its installed copy can be imported for the base branch's.
         default: ""
         type: string
       python-version:
@@ -93,6 +95,8 @@ jobs:
         if: failure() && steps.prove.outcome == 'failure'
         env:
           SOURCE: ${{ github.server_url }}/${{ job.workflow_repository }}
+          COMMIT: ${{ job.workflow_sha }}
         run: |
           echo "The \"Run again\" command above needs the script. In your checkout, run first:"
           echo "  git clone $SOURCE .ci-standards"
+          echo "  git -C .ci-standards checkout $COMMIT"
