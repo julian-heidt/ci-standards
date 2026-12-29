@@ -113,7 +113,7 @@ Add a job to the repo's own `ci.yml`, next to `baseline`:
       - run: ./run-tests.sh
 ```
 
-Then make it required:
+While the caller pins v1.0.0 or older, also add the job to `needs` on `ai-review`, so the review comment shows its result. Then make it required:
 
 ```sh
 python scripts/setup-repo.py --repo julian-heidt/NAME --require-check tests
