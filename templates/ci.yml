@@ -1,6 +1,5 @@
 # Copy to .github/workflows/ci.yml in the repo.
-# Repo-specific tests go in extra jobs below. Add each one to the needs list of
-# ai-review so the review sees its result, and require it with
+# Repo-specific tests go in extra jobs below. Require each one with
 # `setup-repo.py --require-check`.
 name: ci
 
@@ -31,6 +30,10 @@ jobs:
   #     - uses: actions/checkout@v7
   #     - run: ./run-tests.sh
 
+  # Assigns julian-heidt and enables auto-merge. The name stays because branch
+  # protection requires the check `ai-review / review`. The pinned v1.0.0 still
+  # runs a model review, which needs `checks`, `statuses` and the secret. Drop
+  # all three when you pin a later release.
   ai-review:
     needs: [baseline]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}

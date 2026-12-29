@@ -31,8 +31,4 @@ jobs:
       # write: the auto-merge step in ai-review.yml.
       contents: write
       pull-requests: write
-      checks: read
-      statuses: read
     uses: ./.github/workflows/ai-review.yml
-    secrets:
-      OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
