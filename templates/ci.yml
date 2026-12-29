@@ -6,8 +6,8 @@ name: ci
 on:
   pull_request:
     # ready_for_review lets the auto-merge step in ai-review.yml act when a draft
-    # is marked ready.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # is marked ready. edited reruns the title checks after a new title.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   # baseline runs on push only in a public repo. A private repo skips it.
   push:
     branches: [main]
@@ -22,7 +22,7 @@ jobs:
   baseline:
     if: ${{ github.event_name != 'pull_request_review' }}
     # Pinned to a ci-standards release: its main branch does not reach this repo.
-    uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
+    uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@95ec113f87ee2ca3f19229f5c210ae45d56b5095 # v2.0.0
 
   # tests:
   #   runs-on: ubuntu-latest
@@ -30,11 +30,19 @@ jobs:
   #     - uses: actions/checkout@v7
   #     - run: ./run-tests.sh
 
+  # For a repo with Python tests. On a fix or feat pull request, a changed test
+  # must fail without the change. The command gets one test file appended.
+  # prove:
+  #   if: ${{ github.event_name != 'pull_request_review' }}
+  #   permissions:
+  #     contents: read
+  #   uses: julian-heidt/ci-standards/.github/workflows/prove-tests.yml@95ec113f87ee2ca3f19229f5c210ae45d56b5095 # v2.0.0
+  #   with:
+  #     test-command: python -m pytest
+  #     install-command: pip install -r requirements.txt pytest
+
   # Assigns julian-heidt and enables auto-merge. The name stays because branch
-  # protection requires the check `ai-review / review`. The pinned v1.0.0 still
-  # runs a model review, which needs `checks`, `statuses` and the secret. Drop
-  # all three when you pin a later release. Its comment also lists check
-  # results, so until then add test jobs to `needs` here.
+  # protection requires the check `ai-review / review`.
   ai-review:
     needs: [baseline]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -42,11 +50,7 @@ jobs:
       # write: the auto-merge step in ai-review.yml.
       contents: write
       pull-requests: write
-      checks: read
-      statuses: read
-    uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
-    secrets:
-      OPENROUTER_CI_KEY: ${{ secrets.OPENROUTER_CI_KEY }}
+    uses: julian-heidt/ci-standards/.github/workflows/ai-review.yml@95ec113f87ee2ca3f19229f5c210ae45d56b5095 # v2.0.0
 
   # GitHub starts no workflows for a merge made with GITHUB_TOKEN, so after
   # Julian approves, this waits for that merge and dispatches the repo's
@@ -59,7 +63,7 @@ jobs:
   #     actions: write
   #     pull-requests: read
   #     contents: read
-  #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
+  #   uses: julian-heidt/ci-standards/.github/workflows/post-merge-dispatch.yml@95ec113f87ee2ca3f19229f5c210ae45d56b5095 # v2.0.0
   #   with:
   #     dispatch: build.yml deploy.yml
   #     # Optional: dispatch only when a changed file matches this extended regex.

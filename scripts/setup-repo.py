@@ -12,16 +12,13 @@ pull_request. --audit lists such checks among the ones already required.
 import argparse
 import base64
 import json
-import os
 import re
 import subprocess
 import sys
-from pathlib import Path
 from urllib.parse import quote
 
-SECRET_NAME = "OPENROUTER_CI_KEY"
 REQUIRED_CHECKS = ["baseline / gate", "ai-review / review"]
-# Exit codes: 1 is any other failure, 3 means Julian must act (GitHub Pro, missing key).
+# Exit codes: 1 is any other failure, 3 means Julian must act (GitHub Pro).
 EXIT_NEEDS_INPUT = 3
 # 4 means a required check comes from a workflow whose pull_request trigger has
 # `paths` or `paths-ignore`. Such a workflow does not start on PRs that touch
@@ -31,34 +28,6 @@ EXIT_NEEDS_INPUT = 3
 EXIT_PATH_FILTERED = 4
 PR_EVENTS = ("pull_request", "pull_request_target")
 FILTER_KEYS = ("paths", "paths-ignore")
-
-
-def default_env_file() -> Path:
-    home = os.environ.get("HERMES_HOME")
-    if home:
-        return Path(home) / ".env"
-    if sys.platform == "win32":
-        return Path.home() / "AppData" / "Local" / "hermes" / ".env"
-    return Path.home() / ".hermes" / ".env"
-
-
-def read_env_value(path: Path, name: str) -> str | None:
-    """Return the last non-empty value of NAME in a dotenv file, without logging it."""
-    if not path.is_file():
-        return None
-    value = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        line = line.removeprefix("export ")
-        key, sep, raw = line.partition("=")
-        if sep and key.strip() == name:
-            raw = raw.strip()
-            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-                raw = raw[1:-1]
-            value = raw or None
-    return value
 
 
 def gh(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -436,12 +405,6 @@ def main() -> None:
         help="extra required check, for example 'tests'. Repeatable.",
     )
     parser.add_argument(
-        "--env-file",
-        type=Path,
-        default=default_env_file(),
-        help="dotenv file holding " + SECRET_NAME,
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="print what would change and change nothing",
@@ -503,7 +466,6 @@ def main() -> None:
     payload = protection_payload(
         merge_checks(existing, REQUIRED_CHECKS + args.require_check)
     )
-    secret_value = read_env_value(args.env_file, SECRET_NAME)
 
     print(f"Repo:    {args.repo} ({visibility}), branch {branch}")
     print(
@@ -519,29 +481,15 @@ def main() -> None:
         )
     print("\n2. Enable auto-merge on the repo (allow_auto_merge=true).")
     print("3. Delete head branches after merge (delete_branch_on_merge=true).")
-    print(
-        f"4. Set the repo secret {SECRET_NAME} from {args.env_file}, piped over stdin. Value in file: {'found' if secret_value else 'MISSING'}."
-    )
 
     if args.dry_run:
         print("\nDry run, nothing changed.")
-        if not secret_value:
-            print(
-                f"A real run would stop before changing anything: {SECRET_NAME} is missing."
-            )
         if not readable:
             print(
                 "A real run would stop before changing anything: branch protection cannot be read."
             )
         return
 
-    if not secret_value:
-        print(
-            f"\n{SECRET_NAME} is missing or empty in {args.env_file}.\n"
-            f"Julian: add a line {SECRET_NAME}=<OpenRouter key capped at $5 a month> to that file, then re-run.",
-            file=sys.stderr,
-        )
-        sys.exit(EXIT_NEEDS_INPUT)
     if not can_admin:
         sys.exit(f"The gh login has no admin access to {args.repo}.")
     if needs_pro(status, message):
@@ -574,11 +522,6 @@ def main() -> None:
     if status != 200:
         sys.exit(f"Enabling delete-on-merge failed (HTTP {status}): {message}")
     print("Delete-on-merge enabled.")
-
-    proc = gh(["secret", "set", SECRET_NAME, "--repo", args.repo], stdin=secret_value)
-    if proc.returncode != 0:
-        sys.exit(f"Setting {SECRET_NAME} failed: {proc.stderr.strip()}")
-    print(f"Secret {SECRET_NAME} set.")
 
 
 if __name__ == "__main__":
