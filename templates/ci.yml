@@ -33,7 +33,8 @@ jobs:
   # Assigns julian-heidt and enables auto-merge. The name stays because branch
   # protection requires the check `ai-review / review`. The pinned v1.0.0 still
   # runs a model review, which needs `checks`, `statuses` and the secret. Drop
-  # all three when you pin a later release.
+  # all three when you pin a later release. Its comment also lists check
+  # results, so until then add test jobs to `needs` here.
   ai-review:
     needs: [baseline]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}

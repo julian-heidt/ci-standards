@@ -66,9 +66,9 @@ Callers pin each reusable workflow to the commit SHA of a release, with the tag 
 uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
 ```
 
-This repo is public and its workflows run in other repos with their token and secrets, so a push to `main` must not reach them by itself. `ai-review` needs no secret, so never pass it `secrets: inherit`. Releases up to v1.0.0 still run a model review. A caller pinned to one of them also passes `OPENROUTER_CI_KEY` by name and grants `checks: read` and `statuses: read`, as `templates/ci.yml` does until it pins a later release.
+This repo is public and its workflows run in other repos with their token and secrets, so a push to `main` must not reach them by itself. `ai-review` needs no secret, so never pass it `secrets: inherit`. Some older callers still use `@main` with `secrets: inherit`, and a merge to `main` here reaches them at once. Releases up to v1.0.0 still run a model review. A caller pinned to one of them also passes `OPENROUTER_CI_KEY` by name and grants `checks: read` and `statuses: read`, as `templates/ci.yml` does until it pins a later release.
 
-A change here reaches a caller only after a new release and a pin bump in that repo. To release, tag a commit on `main` whose CI passed (`gh release create vX.Y.Z --target <sha>`), then update the SHA and tag in `templates/ci.yml` and in the callers. Renovate, where a repo runs it, reads the tag comment and proposes the bump. That bump PR runs the new workflows before anyone approves it, so read the release before tagging it.
+A change here reaches a pinned caller only after a new release and a pin bump in that repo. To release, tag a commit on `main` whose CI passed (`gh release create vX.Y.Z --target <sha>`), then update the SHA and tag in `templates/ci.yml` and in the callers. Renovate, where a repo runs it, reads the tag comment and proposes the bump. That bump PR runs the new workflows before anyone approves it, so read the release before tagging it.
 
 ## Post-merge dispatch
 
