@@ -125,9 +125,21 @@ class RejectedTitles(unittest.TestCase):
         self.assertEqual(result.stderr, REJECTED_OUTPUT)
 
     def test_other_kinds_and_case_are_rejected(self):
-        for title in ("build: x", "ci: x", "Fix: x", "fixes: x", "fix(): x"):
+        for title in (
+            "build: x",
+            "ci: x",
+            "Fix: x",
+            "fixes: x",
+            "fix(): x",
+            "my fix: x",
+        ):
             with self.subTest(title=title):
                 self.assertEqual(run_check(title).returncode, 1)
+
+    def test_non_breaking_space_only_title(self):
+        result = run_check("\u00a0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not start with a kind of change", result.stderr)
 
     def test_empty_title(self):
         for title in ("", "   "):
@@ -153,9 +165,15 @@ class InlineCopyMatchesScript(unittest.TestCase):
 
     def test_pattern_matches(self):
         pattern, _, _ = inline_step()
-        inline = pattern.replace("[^[:space:]]", r"\S").lstrip("^")
-        script = check_title.PATTERN.pattern.replace("(?:", "(")
-        self.assertEqual(inline, script)
+        script = check_title.PATTERN.pattern
+        self.assertTrue(
+            pattern.startswith("^"), f"inline pattern lost its anchor: {pattern}"
+        )
+        self.assertTrue(
+            script.startswith("^"), f"script pattern lost its anchor: {script}"
+        )
+        inline = pattern[1:].replace("[^[:space:]]", r"\S")
+        self.assertEqual(inline, script[1:].replace("(?:", "("))
 
     def test_empty_title_message_matches(self):
         _, empty, _ = inline_step()
@@ -164,7 +182,7 @@ class InlineCopyMatchesScript(unittest.TestCase):
 
     def test_rejected_title_messages_match(self):
         _, _, rejected = inline_step()
-        for title in (REJECTED_TITLE, 'Run $(whoami) "x"'):
+        for title in (REJECTED_TITLE, 'Run $(whoami) "x"', "\u00a0"):
             with self.subTest(title=title):
                 expected = "".join(render(m, title) for m in rejected)
                 self.assertEqual(run_check(title).stderr, expected)

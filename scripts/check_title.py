@@ -13,12 +13,16 @@ import re
 import sys
 
 KINDS = ("fix", "feat", "refactor", "docs", "chore")
-PATTERN = re.compile("(?:" + "|".join(KINDS) + r")(?:\([^()]+\))?!?: +\S")
+# re.ASCII keeps \S and \s to the ASCII set, as bash [[:space:]] in LC_ALL=C is.
+PATTERN = re.compile("^(?:" + "|".join(KINDS) + r")(?:\([^()]+\))?!?: +\S", re.ASCII)
+# The same set as [[:space:]] in LC_ALL=C. str.strip() with no argument also
+# strips Unicode spaces such as U+00A0, which bash would not.
+ASCII_SPACE = " \t\n\r\x0b\x0c"
 
 
 def main() -> int:
     title = os.environ.get("PR_TITLE", "")
-    if not title.strip():
+    if not title.strip(ASCII_SPACE):
         print(
             "The PR title was not passed in (PR_TITLE is empty or missing).",
             file=sys.stderr,

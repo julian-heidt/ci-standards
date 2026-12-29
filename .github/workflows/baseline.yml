@@ -313,6 +313,7 @@ jobs:
           # Same rule as scripts/check_title.py in ci-standards, the tested source.
           # Callers do not check out that repo, so the rule is repeated here.
           # The title reaches bash only through PR_TITLE, never in the script text.
+          export LC_ALL=C
           if [ -z "${PR_TITLE//[[:space:]]/}" ]; then
             echo "The PR title was not passed in (PR_TITLE is empty or missing)." >&2
             exit 1
