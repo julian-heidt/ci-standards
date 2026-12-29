@@ -3,7 +3,6 @@
 import contextlib
 import importlib.util
 import io
-import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -146,8 +145,7 @@ class KeepRequiredChecks(unittest.TestCase):
         done = subprocess.CompletedProcess([], 0, "", "")
         with (
             mock.patch.object(setup_repo, "gh_api", fake_api),
-            mock.patch.object(setup_repo, "gh", return_value=done),
-            mock.patch.object(setup_repo, "read_env_value", return_value="x"),
+            mock.patch.object(setup_repo, "gh", return_value=done) as self.gh,
             mock.patch("sys.argv", ["setup-repo.py", "--repo", "o/r", *extra]),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(out),
@@ -160,6 +158,13 @@ class KeepRequiredChecks(unittest.TestCase):
 
     def put_checks(self, writes):
         return writes[0][2]["required_status_checks"]["checks"]
+
+    def test_needs_no_key_and_sets_no_secret(self):
+        writes, out, code = self.run_main((404, None, "Branch not protected"))
+        self.assertEqual(code, 0)
+        self.assertEqual([w[0] for w in writes], ["PUT", "PATCH", "PATCH"])
+        self.gh.assert_not_called()
+        self.assertNotIn("OPENROUTER", out)
 
     def test_rerun_keeps_existing_checks_and_app_ids(self):
         writes, _, code = self.run_main((200, EXISTING, ""))
@@ -263,25 +268,6 @@ class Audit(unittest.TestCase):
         out, code = self.run_audit(["test"], {"ci.yml": UNFILTERED})
         self.assertEqual(code, 0)
         self.assertIn("No required check", out)
-
-
-class DefaultEnvFile(unittest.TestCase):
-    def test_by_platform_and_hermes_home(self):
-        home = Path.home()
-        for platform, env, want in (
-            ("linux", {}, home / ".hermes"),
-            ("win32", {}, home / "AppData" / "Local" / "hermes"),
-            ("linux", {"HERMES_HOME": "x"}, Path("x")),
-        ):
-            with (
-                self.subTest(platform=platform, env=env),
-                mock.patch.object(setup_repo.sys, "platform", platform),
-                mock.patch.dict(os.environ, env),
-                mock.patch.object(Path, "home", return_value=home),
-            ):
-                if not env:
-                    os.environ.pop("HERMES_HOME", None)
-                self.assertEqual(setup_repo.default_env_file(), want / ".env")
 
 
 class CheckMatching(unittest.TestCase):

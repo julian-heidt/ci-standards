@@ -6,7 +6,7 @@ The design and the decisions behind it are in `plans/ci-and-agent-merging.md` in
 
 ## What runs
 
-A repo calls two reusable workflows from its own `.github/workflows/ci.yml`.
+A repo calls two reusable workflows from its own `.github/workflows/ci.yml`, and a repo with Python tests can add a third, `prove-tests.yml`.
 
 `baseline.yml` runs on pull requests, and on pushes to main in public repos. A private repo skips the push run, because its minutes are billed and the change already passed on the PR. That gives up two things: catching a break from two PRs that each passed alone, and checking a direct push to main. Each language check runs only when the repo has files of that type.
 
@@ -21,6 +21,8 @@ A repo calls two reusable workflows from its own `.github/workflows/ci.yml`.
 | hadolint | a `Dockerfile`, `Dockerfile.*` or `*.Dockerfile` |
 | yamllint | `.yml` or `.yaml` files |
 | `docker compose config` | YAML files with a top-level `services:` key |
+
+On a pull request the job also fails a title that does not start with `fix`, `feat`, `refactor`, `docs` or `chore`, then a colon, a space and some text. A scope and `!` are allowed, as in `fix(hooks)!: x`. Renovate pull requests are skipped.
 
 All checks are steps of one job, `gate`. Each check step runs even when an earlier one fails, so one run lists every problem, and the job fails if any of them failed. That job, shown as `baseline / gate`, is the check branch protection requires.
 
@@ -53,8 +55,10 @@ The excluded files skip the whitespace, end-of-file, large-file, ruff, shellchec
 `ai-review.yml` runs on pull requests, after `baseline`. It does not review the change. Its one job, `review`, assigns Julian and enables auto-merge. The file, the workflow and the job keep their names because branch protection in the repos requires the check `ai-review / review`. Both steps only warn when they fail, so the check fails only when the job itself cannot run or finish.
 
 - The first step of the `review` job adds `julian-heidt` as assignee on every PR whose author is someone else (agent apps, Renovate, anyone). Julian gets many work review requests, so assignment replaces a review request. The step needs `pull-requests: write`, which `templates/ci.yml` already grants on the `ai-review` job. A caller with a narrower `permissions:` block must add that line. The step skips PRs Julian wrote and PRs he is already assigned to.
-- The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after an approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step.
+- The second step runs `gh pr merge "$PR_URL" --auto --squash` on every PR, whoever wrote it (agents, Renovate, Julian). This enables auto-merge and is not a merge: GitHub merges only after an approving review and the required checks pass. The step skips draft PRs, which cannot have auto-merge, and PRs that already have it. If enabling fails, for example because the repo does not allow auto-merge or a fork PR has a read-only token, the step logs a warning and the job goes on, so it never fails `ai-review / review`. The template lists `ready_for_review` under `pull_request` types, so marking a draft ready runs the step. It also lists `edited`, so a new title reruns the title check and `prove`. GitHub sends `edited` for a new body or base branch too, so those rerun every job.
 - Because of that step, the `review` job holds `contents: write` and `pull-requests: write`. The job never checks out PR code and runs nothing from the PR, and it has to stay that way. `templates/ci.yml` grants both permissions on the `ai-review` job only, and a caller with a narrower `permissions:` block must add `contents: write`. **Order:** a reusable workflow that asks for more permission than its caller grants fails at startup validation, and the `ai-review / review` check never runs. Update each caller first, then merge a change here that asks for more.
+
+`prove-tests.yml` runs on `fix` and `feat` pull requests and ends green on the other kinds. Each new or changed Python test file must pass with the change, and at least one must fail on the base branch. A change to Python code with no new or changed test fails. It takes `test-command`, which gets one test file appended, so `unittest discover` does not work. `install-command` and `python-version` are optional. The commented `prove` job in `templates/ci.yml` shows the call. To require it, run `setup-repo.py --require-check "prove / prove"`.
 
 A PR with merge conflicts does not trigger any workflow, so its required checks stay pending until the conflict is resolved.
 
@@ -63,10 +67,10 @@ A PR with merge conflicts does not trigger any workflow, so its required checks 
 Callers pin each reusable workflow to the commit SHA of a release, with the tag in a comment:
 
 ```yaml
-uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@7c1e00f2bb7decd69acebdd37c570ae08cbe5c42 # v1.0.0
+uses: julian-heidt/ci-standards/.github/workflows/baseline.yml@95ec113f87ee2ca3f19229f5c210ae45d56b5095 # v2.0.0
 ```
 
-This repo is public and its workflows run in other repos with their token and secrets, so a push to `main` must not reach them by itself. `ai-review` needs no secret, so never pass it `secrets: inherit`. Some older callers still use `@main` with `secrets: inherit`, and a merge to `main` here reaches them at once. Releases up to v1.0.0 still run a model review. A caller pinned to one of them also passes `OPENROUTER_CI_KEY` by name and grants `checks: read` and `statuses: read`, as `templates/ci.yml` does until it pins a later release.
+This repo is public and its workflows run in other repos with their token and secrets, so a push to `main` must not reach them by itself. `ai-review` needs no secret, so never pass it `secrets: inherit`. Some older callers still use `@main` with `secrets: inherit`, and a merge to `main` here reaches them at once. Releases up to v1.0.0 still run a model review. A caller pinned to one of them also passes `OPENROUTER_CI_KEY` by name and grants `checks: read` and `statuses: read`.
 
 A change here reaches a pinned caller only after a new release and a pin bump in that repo. To release, tag a commit on `main` whose CI passed (`gh release create vX.Y.Z --target <sha>`), then update the SHA and tag in `templates/ci.yml` and in the callers. Renovate, where a repo runs it, reads the tag comment and proposes the bump. That bump PR runs the new workflows before anyone approves it, so read the release before tagging it.
 
@@ -91,8 +95,8 @@ To use it, uncomment the `post-merge-dispatch` job in the repo's `ci.yml` and se
 
 ## Add a repo
 
-1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. Keep its `permissions:` blocks as they are, including `contents: write` on the `ai-review` job, which the auto-merge step in `ai-review.yml` needs. Without that line the `ai-review / review` check never runs. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
-2. Run the setup script (below) to protect main, enable auto-merge and delete-on-merge, and set the secret.
+1. Copy `templates/ci.yml` to `.github/workflows/ci.yml` in the repo. In a repo with Python tests, uncomment the `prove` job and set its commands. Keep its `permissions:` blocks as they are, including `contents: write` on the `ai-review` job, which the auto-merge step in `ai-review.yml` needs. Without that line the `ai-review / review` check never runs. Optionally copy `templates/.pre-commit-config.yaml` to `.pre-commit-config.yaml` and run `pre-commit install`.
+2. Run the setup script (below) to protect main and enable auto-merge and delete-on-merge.
 3. Open a PR with the two files. The checks are required from then on, so the PR itself shows whether the repo passes the baseline.
 
 Private repos can call these workflows only because this repo's Actions access is set to "Accessible from repositories owned by the user". It was set once with:
@@ -158,7 +162,8 @@ The setup script checks the `paths` part of this rule. `--require-check` reads t
    A code owner review is not required, so an approval from an agent app counts and can unlock a merge. Who may approve which PR is set by the rules in `hermes-config`, not by GitHub.
 2. Turns on auto-merge for the repo (`allow_auto_merge=true`), which the auto-merge step in `ai-review.yml` needs.
 3. Turns on automatic deletion of head branches after merge (`delete_branch_on_merge=true`).
-4. Sets the repo secret `OPENROUTER_CI_KEY` from the `OPENROUTER_CI_KEY` line in the Hermes `.env`: under `HERMES_HOME` if set, else `~/AppData/Local/hermes` on Windows and `~/.hermes` elsewhere. The value goes to `gh secret set` on stdin and is never printed. Only releases of `ai-review.yml` up to v1.0.0 use it.
+
+It sets no secret. A caller still pinned to v1.0.0 or older needs `OPENROUTER_CI_KEY`, which you set by hand with `gh secret set`.
 
 The script does not add collaborators. Agents act as GitHub Apps (`julian-heidt-jarvis` on rack-pc, `julian-heidt-dume` on ai-laptop) that are installed on all of Julian's repos, so they already have repo access.
 
@@ -167,7 +172,7 @@ python scripts/setup-repo.py --repo julian-heidt/NAME --dry-run
 python scripts/setup-repo.py --repo julian-heidt/NAME
 ```
 
-Re-running is safe. Run it again to add a required check or after rotating the key. Checks the branch already requires are kept, with the app each one is tied to, even when the run does not name them. The script never removes a required check: do that by hand on the repo's branch protection settings page on GitHub. Removing one of the two default checks there does not last, because the next run adds it back. If the current protection cannot be read (anything but success or 404, which means the branch is not protected), the script stops before changing anything. `--dry-run` prints the settings and what is already in place, and changes nothing. `--env-file` points at a different dotenv file. `--branch` protects a branch other than the default.
+Re-running is safe. Run it again to add a required check. Checks the branch already requires are kept, with the app each one is tied to, even when the run does not name them. The script never removes a required check: do that by hand on the repo's branch protection settings page on GitHub. Removing one of the two default checks there does not last, because the next run adds it back. If the current protection cannot be read (anything but success or 404, which means the branch is not protected), the script stops before changing anything. `--dry-run` prints the settings and what is already in place, and changes nothing. `--branch` protects a branch other than the default.
 
 Branch protection on a private repo needs GitHub Pro. On the Free plan GitHub answers 403 and the script exits with code 3 and a message saying so.
 
