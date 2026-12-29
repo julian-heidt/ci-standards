@@ -107,7 +107,7 @@ jobs:
           # Compose and stack files are YAML files with a top-level services key.
           : > "$out/compose.txt"
           while IFS= read -r -d '' f; do
-            if [ -f "$f" ] && grep -qE '^services:' "$f"; then
+            if [ -f "$f" ] && grep -qE '^services:' -- "$f"; then
               printf '%s\0' "$f" >> "$out/compose.txt"
             fi
           done < "$out/yaml.txt"
@@ -183,10 +183,10 @@ jobs:
         run: |
           rc=0
           lists="$RUNNER_TEMP/lists"
-          xargs -0 -a "$lists/text0" trailing-whitespace-fixer --markdown-linebreak-ext=md || rc=1
-          xargs -0 -a "$lists/text0" end-of-file-fixer || rc=1
-          xargs -0 -a "$lists/text0" check-merge-conflict --assume-in-merge || rc=1
-          xargs -0 -a "$lists/all0" check-added-large-files --maxkb=1024 --enforce-all || rc=1
+          xargs -0 -a "$lists/text0" trailing-whitespace-fixer --markdown-linebreak-ext=md -- || rc=1
+          xargs -0 -a "$lists/text0" end-of-file-fixer -- || rc=1
+          xargs -0 -a "$lists/text0" check-merge-conflict --assume-in-merge -- || rc=1
+          xargs -0 -a "$lists/all0" check-added-large-files --maxkb=1024 --enforce-all -- || rc=1
           if ! git diff --quiet; then
             echo "These files need fixing (the diff below is what the fixers changed):"
             git --no-pager diff
@@ -207,8 +207,9 @@ jobs:
         run: |
           rc=0
           py="$RUNNER_TEMP/lists/python.txt"
-          xargs -0 -a "$py" ruff check --force-exclude || rc=1
-          xargs -0 -a "$py" ruff format --check --diff --force-exclude || rc=1
+          # No cache: writing it fails on a name that is not valid UTF-8.
+          xargs -0 -a "$py" ruff check --no-cache --force-exclude -- || rc=1
+          xargs -0 -a "$py" ruff format --no-cache --check --diff --force-exclude -- || rc=1
           exit "$rc"
 
       - name: shellcheck and shfmt
@@ -263,7 +264,7 @@ jobs:
           if [ "$HAS_PRETTIER" = true ]; then
             npx --yes prettier@"$PRETTIER_VERSION" --check . || rc=1
           else
-            xargs -0 -a "$lists/js.txt" npx --yes prettier@"$PRETTIER_VERSION" --check || rc=1
+            xargs -0 -a "$lists/js.txt" npx --yes prettier@"$PRETTIER_VERSION" --check -- || rc=1
           fi
           exit "$rc"
 
@@ -274,7 +275,7 @@ jobs:
             "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
           echo "$HADOLINT_SHA256  $RUNNER_TEMP/bin/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/hadolint"
-          xargs -0 -a "$RUNNER_TEMP/lists/docker.txt" hadolint --failure-threshold warning
+          xargs -0 -a "$RUNNER_TEMP/lists/docker.txt" hadolint --failure-threshold warning --
 
       - name: yamllint
         if: ${{ !cancelled() && steps.detect.outputs.yaml == 'true' }}
@@ -289,9 +290,9 @@ jobs:
               check-keys: false
           EOF
           if [ -f .yamllint ] || [ -f .yamllint.yml ] || [ -f .yamllint.yaml ]; then
-            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github
+            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github --
           else
-            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml"
+            xargs -0 -a "$RUNNER_TEMP/lists/yaml.txt" yamllint -f github -c "$RUNNER_TEMP/yamllint.yml" --
           fi
 
       - name: docker compose config
