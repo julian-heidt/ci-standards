@@ -20,10 +20,6 @@ Then push again, because a new title alone does not rerun this check. An empty c
 """
 
 
-_spec = importlib.util.spec_from_file_location("check_title", SCRIPT)
-check_title = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_title)
-
 WORKFLOW = SCRIPT.parent.parent / ".github" / "workflows" / "baseline.yml"
 STEP = "      - name: PR title names the kind of change"
 RUN_INDENT = " " * 10
@@ -163,9 +159,17 @@ class RejectedTitles(unittest.TestCase):
 class InlineCopyMatchesScript(unittest.TestCase):
     """The step in baseline.yml repeats the rule. It must agree with check_title.py."""
 
+    @classmethod
+    def setUpClass(cls):
+        # Loaded here, not at import time, so a missing check_title.py fails these
+        # tests by name instead of crashing the whole file.
+        spec = importlib.util.spec_from_file_location("check_title", SCRIPT)
+        cls.check_title = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.check_title)
+
     def test_pattern_matches(self):
         pattern, _, _ = inline_step()
-        script = check_title.PATTERN.pattern
+        script = self.check_title.PATTERN.pattern
         self.assertTrue(
             pattern.startswith("^"), f"inline pattern lost its anchor: {pattern}"
         )
