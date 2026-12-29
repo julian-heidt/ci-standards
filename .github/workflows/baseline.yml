@@ -304,3 +304,27 @@ jobs:
             echo "::endgroup::"
           done < "$RUNNER_TEMP/lists/compose.txt"
           exit "$rc"
+
+      - name: PR title names the kind of change
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.user.login != 'renovate[bot]' }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # Same rule as scripts/check_title.py in ci-standards, the tested source.
+          # Callers do not check out that repo, so the rule is repeated here.
+          # The title reaches bash only through PR_TITLE, never in the script text.
+          export LC_ALL=C
+          if [ -z "${PR_TITLE//[[:space:]]/}" ]; then
+            echo "The PR title was not passed in (PR_TITLE is empty or missing)." >&2
+            exit 1
+          fi
+          pattern='^(fix|feat|refactor|docs|chore)(\([^()]+\))?!?: +[^[:space:]]'
+          if [[ $PR_TITLE =~ $pattern ]]; then
+            exit 0
+          fi
+          printf 'PR title: "%s"\n' "$PR_TITLE" >&2
+          echo "It does not start with a kind of change." >&2
+          printf 'Start it with one of fix, feat, refactor, docs, chore, for example "fix: %s".\n' "$PR_TITLE" >&2
+          echo 'Change it with: gh pr edit <number> --title "chore: ..."' >&2
+          echo 'Then push again, because a new title alone does not rerun this check. An empty commit is enough: git commit --allow-empty -m "chore: rerun checks"' >&2
+          exit 1
